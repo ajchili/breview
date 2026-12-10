@@ -3,11 +3,14 @@ package diffview
 import (
 	"context"
 	"errors"
+	"fmt"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ajchili/breview/internal/config"
@@ -330,5 +333,39 @@ func TestWrap(t *testing.T) {
 	}
 	if long := wrap("abcdefghijkl", 5); len(long) != 3 || long[0] != "abcde" {
 		t.Errorf("hard break = %q", long)
+	}
+}
+
+func TestLineBackgroundsByProfile(t *testing.T) {
+	hex := func(c color.Color) string {
+		if c == nil {
+			return "none"
+		}
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
+	}
+	cases := []struct {
+		profile  colorprofile.Profile
+		dark     bool
+		add, del string
+	}{
+		{colorprofile.TrueColor, true, "#1a4428", "#532426"},
+		{colorprofile.Unknown, true, "#1a4428", "#532426"},
+		{colorprofile.TrueColor, false, "#d1f8d9", "#ffd7d5"},
+		{colorprofile.ANSI256, true, "#005f00", "#5f0000"},
+		{colorprofile.ANSI256, false, "#d7ffd7", "#ffd7d7"},
+		{colorprofile.ANSI, true, "none", "none"},
+	}
+	for _, c := range cases {
+		m := New(Options{Dark: c.dark, Profile: c.profile})
+		if got := hex(m.lineBG(diff.Add)); got != c.add {
+			t.Errorf("%v dark=%v add = %s, want %s", c.profile, c.dark, got, c.add)
+		}
+		if got := hex(m.lineBG(diff.Del)); got != c.del {
+			t.Errorf("%v dark=%v del = %s, want %s", c.profile, c.dark, got, c.del)
+		}
+		if m.lineBG(diff.Context) != nil {
+			t.Error("context lines should have no background")
+		}
 	}
 }

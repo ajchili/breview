@@ -4,6 +4,7 @@ package tui
 
 import (
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/state"
@@ -33,6 +34,8 @@ type Model struct {
 	width  int
 	height int
 	dark   bool
+	// profile is the terminal's color support, reported at startup.
+	profile colorprofile.Profile
 }
 
 // New creates the app.
@@ -75,6 +78,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case tea.ColorProfileMsg:
+		m.profile = msg.Profile
 	case tea.BackgroundColorMsg:
 		m.dark = msg.IsDark()
 
@@ -116,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Width:    m.width,
 			Height:   m.height,
 			Dark:     m.dark,
+			Profile:  m.profile,
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
 		})

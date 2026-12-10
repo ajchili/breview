@@ -15,6 +15,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ajchili/breview/internal/config"
@@ -38,6 +39,9 @@ type Options struct {
 	Height   int
 	// Dark selects the syntax-highlighting and diff background palette.
 	Dark bool
+	// Profile is the terminal's color support; the zero value (Unknown)
+	// is treated as true color.
+	Profile colorprofile.Profile
 	// Now returns the current time (for comment ages). Optional.
 	Now func() time.Time
 	// Viewed stores files marked viewed. Optional; nil keeps marks in
@@ -915,17 +919,38 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 }
 
 // lineBG is the background behind added/removed lines, tuned for the
-// terminal's light or dark theme.
+// terminal's light or dark theme and its color support. 256-color
+// terminals (e.g. macOS Terminal) get palette greens/reds: rounding the
+// true-color values would turn them gray. 16-color terminals get none;
+// the +/- marks still show the change.
 func (m Model) lineBG(k diff.LineKind) color.Color {
-	switch {
-	case k == diff.Add && m.opts.Dark:
-		return lipgloss.Color("#12261e")
-	case k == diff.Add:
-		return lipgloss.Color("#e6ffec")
-	case k == diff.Del && m.opts.Dark:
-		return lipgloss.Color("#2d1215")
-	case k == diff.Del:
-		return lipgloss.Color("#ffebe9")
+	if k == diff.Context {
+		return nil
+	}
+	add := k == diff.Add
+	switch m.opts.Profile {
+	case colorprofile.TrueColor, colorprofile.Unknown:
+		switch {
+		case add && m.opts.Dark:
+			return lipgloss.Color("#1a4428")
+		case add:
+			return lipgloss.Color("#d1f8d9")
+		case m.opts.Dark:
+			return lipgloss.Color("#532426")
+		default:
+			return lipgloss.Color("#ffd7d5")
+		}
+	case colorprofile.ANSI256:
+		switch {
+		case add && m.opts.Dark:
+			return lipgloss.Color("22") // #005f00
+		case add:
+			return lipgloss.Color("194") // #d7ffd7
+		case m.opts.Dark:
+			return lipgloss.Color("52") // #5f0000
+		default:
+			return lipgloss.Color("224") // #ffd7d7
+		}
 	}
 	return nil
 }
