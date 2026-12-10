@@ -440,6 +440,7 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		URL:      pr.Base.Repo.CloneURL,
 		HeadRef:  fmt.Sprintf("refs/pull/%d/head", ref.Number),
 		BaseRef:  "refs/heads/" + pr.Base.Ref,
+		HeadSHA:  pr.Head.SHA,
 		Username: user,
 		Token:    p.token,
 	}, nil

@@ -43,6 +43,8 @@ ui:
 
 When a forge's API won't return a file's diff because it's too large, breview fetches the change with git and diffs it locally. This needs `git` on your PATH. Clones are cached under `~/.cache/breview/repos` (or `$XDG_CACHE_HOME`); they're blobless, so only the files a diff touches are downloaded. Run `breview cache clean` (or `breview cache clean --repos` for just the clones) to reclaim space; drafts and viewed marks are kept.
 
+Press `E` on a file to see all of it rather than the few lines around each change; `E` again goes back. This also uses the cached clone, and once the clone has the change's latest commit no network fetch is needed.
+
 ## Development
 
 Tools are pinned with [mise](https://mise.jdx.dev):

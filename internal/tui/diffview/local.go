@@ -9,6 +9,7 @@ import (
 
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/localdiff"
 )
 
 // Local git fallback: when the forge's API leaves files without a diff
@@ -19,7 +20,7 @@ import (
 
 // LocalDiffer computes a change's diff with git (localdiff.Cache).
 type LocalDiffer interface {
-	Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource) ([]diff.File, error)
+	Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource, opts localdiff.Options) ([]diff.File, error)
 }
 
 type localMsg struct {
@@ -65,7 +66,7 @@ func (m *Model) startLocal() tea.Cmd {
 		if err != nil {
 			return localMsg{seq: seq, err: err}
 		}
-		files, err := local.Diff(ctx, ref, src)
+		files, err := local.Diff(ctx, ref, src, localdiff.Options{})
 		return localMsg{seq, files, err}
 	}
 }

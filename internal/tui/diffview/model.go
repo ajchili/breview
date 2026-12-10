@@ -125,8 +125,10 @@ type Model struct {
 	query          string // active search; n/N step through its matches
 	pending        string // first key of a two-key binding (]f, za, gg…)
 	loading        bool
-	localLoading   bool  // git fallback running
-	localErr       error // git fallback failed (shown on unavailable files)
+	localLoading   bool              // git fallback running
+	localErr       error             // git fallback failed (shown on unavailable files)
+	full           map[int]diff.File // file → its normal diff, while shown in full (E)
+	fullLoading    map[int]bool
 	err            error
 	status         string
 }
@@ -242,6 +244,11 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		m.applyLocal(msg)
+	case fullMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.applyFull(msg)
 	case remoteViewedMsg:
 		if msg.seq != m.seq {
 			return m, nil
@@ -305,6 +312,7 @@ func (m *Model) setFiles(files []diff.File) {
 		}
 	}
 	m.order = append(regular, group...) //nolint:gocritic // regular is local; reusing it is intended
+	m.full, m.fullLoading = nil, nil
 	m.loadLocalViewed()
 	m.cursor, m.offset = 0, 0
 	m.hlCache = map[[3]int]string{}
@@ -698,6 +706,8 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		return m, m.openSubmit()
 	case "x":
 		return m, m.toggleResolved()
+	case "E":
+		return m, m.toggleFull()
 	case "?":
 		m.help = true
 	case "t":
@@ -1058,6 +1068,9 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		}
 		if n := m.fileDraftCount(r.file); n > 0 {
 			tag += fmt.Sprintf("  ✎ %d", n)
+		}
+		if _, ok := m.full[r.file]; ok {
+			tag += "  [full file]"
 		}
 		switch {
 		case m.viewed[r.file]:

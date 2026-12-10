@@ -240,7 +240,7 @@ accounts:
 - [x] Syntax highlighting (Chroma, GitHub light/dark colors) with tinted add/remove backgrounds
 - [x] Unified layout · [x] side-by-side toggle (`s`; needs a 100-column diff pane, `t` hides the tree to make room; the choice carries over to the next diff)
 - [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`, `]c`/`[c`) · [x] search (`/`, then `n`/`N`; expands collapsed files with matches)
-- [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [x] local git fallback for files the API omits or a failed API diff · [x] truncated file lists (GitHub stops at 3000; missing files are added via git) · [ ] other switch triggers (existing clone, a "load full context" key)
+- [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [x] local git fallback for files the API omits or a failed API diff · [x] truncated file lists (GitHub stops at 3000; missing files are added via git) · [x] `E` shows the whole file via git and toggles back · [x] a cached clone already at the change's head commit skips the fetch (the API stays the default source: it's faster than a first clone)
 - [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
 - [x] Marking files viewed (GitHub sync, local storage elsewhere; viewed files collapse and the cursor opens on the first file left to review)
 - [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [x] `💬 N` badges, and `n`/`N` open collapsed files that have threads

@@ -74,6 +74,9 @@ type CloneSource struct {
 	HeadRef string
 	// BaseRef is the target branch, e.g. refs/heads/main.
 	BaseRef string
+	// HeadSHA is the change's current head commit. A clone that already
+	// has it skips fetching.
+	HeadSHA string
 	// Username and Token authenticate over HTTPS (basic auth).
 	Username, Token string
 }

@@ -31,6 +31,7 @@ var helpSections = []struct {
 		{"m", "mark the file viewed / unviewed"},
 		{"s", "unified / side-by-side"},
 		{"t", "show / hide the file tree"},
+		{"E", "show the whole file / back to the diff (uses git)"},
 	}},
 	{"Review", [][2]string{
 		{"c", "comment on the line or selection"},

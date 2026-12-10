@@ -10,6 +10,7 @@ import (
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/localdiff"
 )
 
 // clonerProvider adds forge.Cloner to fakeProvider.
@@ -26,9 +27,18 @@ type fakeLocal struct {
 	files []diff.File
 	err   error
 	calls *int
+	// full answers whole-file requests.
+	full     []diff.File
+	lastOpts *localdiff.Options
 }
 
-func (f fakeLocal) Diff(context.Context, forge.ChangeRef, forge.CloneSource) ([]diff.File, error) {
+func (f fakeLocal) Diff(_ context.Context, _ forge.ChangeRef, _ forge.CloneSource, o localdiff.Options) ([]diff.File, error) {
+	if f.lastOpts != nil {
+		*f.lastOpts = o
+	}
+	if o.Context == localdiff.FullFile {
+		return f.full, f.err
+	}
 	*f.calls++
 	return f.files, f.err
 }
@@ -143,5 +153,57 @@ func TestLocalAddsFilesBeyondTheForgeLimit(t *testing.T) {
 	_ = run(m, m.Init())
 	if calls != 0 {
 		t.Error("git should not run when the list is complete")
+	}
+}
+
+func TestFullFileToggle(t *testing.T) {
+	calls := 0
+	var opts localdiff.Options
+	full := file("internal/cli/auth.go", diff.Modified, "@@ -9,4 +9,4 @@\n top\n ctx\n-\told()\n+\tnew()\n the end\n")
+	m := loadLocal(t, clonerProvider{fakeProvider: fakeProvider{files: sampleFiles()[:5]}},
+		fakeLocal{calls: &calls, full: []diff.File{full}, lastOpts: &opts})
+	if calls != 0 {
+		t.Fatalf("no fallback needed, but local diff ran %d times", calls)
+	}
+	onAdded := func(m Model) bool {
+		r := m.rows[m.cursor]
+		return r.kind == rowLine && r.file == 1 && m.files[1].Hunks[r.hunk].Lines[r.li].Text == "\tnew()"
+	}
+	for i := range m.rows {
+		m.cursor = i
+		if onAdded(m) {
+			break
+		}
+	}
+	if !onAdded(m) {
+		t.Fatal("no row for the added line")
+	}
+
+	next, cmd := m.Update(key("E"))
+	m = run(next, cmd)
+	if !strings.Contains(plain(m), "the end") || !strings.Contains(plain(m), "[full file]") {
+		t.Fatalf("whole file not shown:\n%s", plain(m))
+	}
+	if opts.Context != localdiff.FullFile || len(opts.Paths) != 1 || opts.Paths[0] != "internal/cli/auth.go" {
+		t.Errorf("opts = %+v", opts)
+	}
+	if !onAdded(m) {
+		t.Error("cursor left the line it was on")
+	}
+
+	m = press(m, "E")
+	if strings.Contains(plain(m), "the end") || strings.Contains(plain(m), "[full file]") {
+		t.Errorf("E again should go back to the patch:\n%s", plain(m))
+	}
+	if !onAdded(m) {
+		t.Error("cursor left the line it was on after going back")
+	}
+}
+
+func TestFullFileNeedsGit(t *testing.T) {
+	m := load(t, sampleFiles()[:5], nil, 140, 60)
+	m = press(m, "E")
+	if !strings.Contains(m.status, "needs git") {
+		t.Errorf("status = %q", m.status)
 	}
 }

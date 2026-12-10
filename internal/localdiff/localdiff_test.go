@@ -3,6 +3,7 @@ package localdiff
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -56,10 +57,12 @@ func serveRepo(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	git(t, work, "init", "-q", "-b", "main")
 	write(t, filepath.Join(work, "a.txt"), "one\ntwo\nthree\n")
 	write(t, filepath.Join(work, "keep.txt"), "same\n")
+	write(t, filepath.Join(work, "long.txt"), numbered(1, 20))
 	git(t, work, "add", ".")
 	git(t, work, "commit", "-qm", "base")
 	git(t, work, "checkout", "-qb", "feature")
 	write(t, filepath.Join(work, "a.txt"), "one\nTWO\nthree\n")
+	write(t, filepath.Join(work, "long.txt"), numbered(1, 10)+"changed\n"+numbered(12, 20))
 	write(t, filepath.Join(work, "big.json"), strings.Repeat("{\"k\":1}\n", 500))
 	git(t, work, "add", ".")
 	git(t, work, "commit", "-qm", "feature")
@@ -103,7 +106,7 @@ func TestDiffFetchesWithTokenAndUsesMergeBase(t *testing.T) {
 	src := forge.CloneSource{URL: s.URL + "/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main",
 		Username: "x-access-token", Token: "tok"}
 
-	files, err := c.Diff(context.Background(), ref, src)
+	files, err := c.Diff(context.Background(), ref, src, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +114,7 @@ func TestDiffFetchesWithTokenAndUsesMergeBase(t *testing.T) {
 	for _, f := range files {
 		byPath[f.Path()] = f
 	}
-	if len(files) != 2 || byPath["a.txt"].Additions != 1 || byPath["big.json"].Additions != 500 {
+	if len(files) != 3 || byPath["a.txt"].Additions != 1 || byPath["big.json"].Additions != 500 {
 		t.Fatalf("files = %+v", files)
 	}
 	if _, ok := byPath["later.txt"]; ok {
@@ -129,7 +132,7 @@ func TestDiffFetchesWithTokenAndUsesMergeBase(t *testing.T) {
 	if strings.Contains(string(cfg), "tok") || strings.Contains(string(cfg), "Authorization") {
 		t.Errorf("token leaked into git config:\n%s", cfg)
 	}
-	if _, err := c.Diff(context.Background(), ref, src); err != nil {
+	if _, err := c.Diff(context.Background(), ref, src, Options{}); err != nil {
 		t.Fatalf("second diff: %v", err)
 	}
 }
@@ -139,7 +142,7 @@ func TestDiffBadTokenFailsWithoutPrompting(t *testing.T) {
 	c := &Cache{Dir: t.TempDir()}
 	src := forge.CloneSource{URL: s.URL + "/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main",
 		Username: "x-access-token", Token: "wrong"}
-	_, err := c.Diff(context.Background(), forge.ChangeRef{Account: "gh", Repo: "o/r", Number: 7}, src)
+	_, err := c.Diff(context.Background(), forge.ChangeRef{Account: "gh", Repo: "o/r", Number: 7}, src, Options{})
 	if err == nil || !strings.Contains(err.Error(), "fetch") {
 		t.Errorf("err = %v", err)
 	}
@@ -158,8 +161,57 @@ func TestRepoDirStaysInside(t *testing.T) {
 
 func TestRejectsNonHTTPURL(t *testing.T) {
 	c := &Cache{Dir: t.TempDir()}
-	_, err := c.Diff(context.Background(), forge.ChangeRef{Repo: "o/r"}, forge.CloneSource{URL: "file:///etc"})
+	_, err := c.Diff(context.Background(), forge.ChangeRef{Repo: "o/r"}, forge.CloneSource{URL: "file:///etc"}, Options{})
 	if err == nil {
 		t.Error("file:// should be rejected")
+	}
+}
+
+func numbered(from, to int) string {
+	var b strings.Builder
+	for i := from; i <= to; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	return b.String()
+}
+
+func TestDiffReusesCloneAtHeadAndShowsWholeFile(t *testing.T) {
+	s, requests := serveRepo(t)
+	c := &Cache{Dir: t.TempDir()}
+	ref := forge.ChangeRef{Account: "gh", Repo: "o/r", Number: 7}
+	src := forge.CloneSource{URL: s.URL + "/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main",
+		Username: "x-access-token", Token: "tok"}
+	ctx := context.Background()
+	if _, err := c.Diff(ctx, ref, src, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	head, err := exec.Command("git", "--git-dir", c.repoDir(ref), "rev-parse", "refs/breview/7/head").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.HeadSHA = strings.TrimSpace(string(head))
+	before := requests.Load()
+
+	files, err := c.Diff(ctx, ref, src, Options{Paths: []string{"long.txt"}, Context: FullFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != before {
+		t.Errorf("clone at the head commit still fetched (%d requests)", got-before)
+	}
+	if len(files) != 1 || files[0].Path() != "long.txt" || len(files[0].Hunks) != 1 {
+		t.Fatalf("files = %+v", files)
+	}
+	if n := len(files[0].Hunks[0].Lines); n != 21 { // 19 unchanged, 1 removed, 1 added
+		t.Errorf("whole file has %d lines, want 21", n)
+	}
+
+	// A moved head fetches again.
+	src.HeadSHA = strings.Repeat("0", 40)
+	if _, err := c.Diff(ctx, ref, src, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() == before {
+		t.Error("a new head commit should fetch")
 	}
 }

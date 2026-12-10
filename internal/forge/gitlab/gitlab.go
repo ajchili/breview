@@ -390,6 +390,7 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		URL:      proj.HTTPURLToRepo,
 		HeadRef:  fmt.Sprintf("refs/merge-requests/%d/head", ref.Number),
 		BaseRef:  "refs/heads/" + mr.TargetBranch,
+		HeadSHA:  mr.SHA,
 		Username: "oauth2",
 		Token:    p.token,
 	}, nil

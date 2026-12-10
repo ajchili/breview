@@ -72,9 +72,22 @@ func safe(s string) string {
 	return s
 }
 
-// Diff fetches the change and returns its diff against the merge base
-// (what forges show), parsed.
-func (c *Cache) Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource) ([]diff.File, error) {
+// Options narrow a diff.
+type Options struct {
+	// Paths limits the diff to these paths (give both sides of a rename).
+	Paths []string
+	// Context is the number of unchanged lines around changes; 0 means
+	// git's default (3). Use FullFile for whole files.
+	Context int
+}
+
+// FullFile is a Context large enough to show whole files.
+const FullFile = 1 << 30
+
+// Diff fetches the change (unless the clone already has its head commit)
+// and returns its diff against the merge base, which is what forges
+// show.
+func (c *Cache) Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource, opts Options) ([]diff.File, error) {
 	u, err := url.Parse(src.URL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("unsupported clone URL %q", src.URL)
@@ -89,20 +102,47 @@ func (c *Cache) Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSo
 
 	head := fmt.Sprintf("refs/breview/%d/head", ref.Number)
 	base := fmt.Sprintf("refs/breview/%d/base", ref.Number)
+	if !g.hasCommit(ctx, head, src.HeadSHA) || !g.hasCommit(ctx, base, "") {
+		if err := g.fetch(ctx, ref, src, head, base); err != nil {
+			return nil, err
+		}
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--find-renames"}
+	if opts.Context > 0 {
+		args = append(args, fmt.Sprintf("-U%d", opts.Context))
+	}
+	args = append(args, base+"..."+head)
+	if len(opts.Paths) > 0 {
+		args = append(append(args, "--"), opts.Paths...)
+	}
+	out, err := g.run(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("diff %s: %w", ref, err)
+	}
+	return diff.ParseGitDiff(out)
+}
+
+// hasCommit reports whether ref exists locally and, if want is set,
+// points at that commit, so an up-to-date clone needs no network.
+func (g gitRunner) hasCommit(ctx context.Context, ref, want string) bool {
+	got, err := g.run(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	if err != nil {
+		return false
+	}
+	return want == "" || strings.TrimSpace(got) == want
+}
+
+func (g gitRunner) fetch(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource, head, base string) error {
 	refspecs := []string{"+" + src.HeadRef + ":" + head, "+" + src.BaseRef + ":" + base}
 	fetch := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "origin"}, refspecs...)
 	if _, err := g.run(ctx, fetch...); err != nil {
 		// Retry without the filter for servers lacking partial clone.
 		full := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin"}, refspecs...)
 		if _, err2 := g.run(ctx, full...); err2 != nil {
-			return nil, fmt.Errorf("fetch %s: %w", ref, err2)
+			return fmt.Errorf("fetch %s: %w", ref, err2)
 		}
 	}
-	out, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", "--find-renames", base+"..."+head)
-	if err != nil {
-		return nil, fmt.Errorf("diff %s: %w", ref, err)
-	}
-	return diff.ParseGitDiff(out)
+	return nil
 }
 
 // authEnv builds the environment for git: the token as an HTTP header

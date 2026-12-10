@@ -361,6 +361,7 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		URL:      pr.GetBase().GetRepo().GetCloneURL(),
 		HeadRef:  fmt.Sprintf("refs/pull/%d/head", ref.Number),
 		BaseRef:  "refs/heads/" + pr.GetBase().GetRef(),
+		HeadSHA:  pr.GetHead().GetSHA(),
 		Username: "x-access-token",
 		Token:    p.token,
 	}, nil
