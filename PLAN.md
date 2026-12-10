@@ -254,8 +254,8 @@ accounts:
 **M4 — Draft reviews and submit**
 - [x] Local draft store and the pending-comment display in the diff view (`✎ pending` under the line, `✎ N` file badges, "N pending" in the header)
 - [x] Draft inline comments (old or new side) with `c`, replies with `r`, `e` edit, `D` delete · [x] general summary (in the submit dialog) · drafts whose thread or file isn't shown are listed at the top of the diff
-- Line-range selection, multi-line comments, suggested changes
-- Composer: inline text area, `ctrl+e` to open `$EDITOR`, `ctrl+p` for markdown preview
+- [x] Line-range selection (`v`, within one hunk), multi-line comments, suggested changes (`C`; GitLab ranges become `suggestion:-N+0`)
+- [x] Composer: inline text area, `ctrl+e` to open `$VISUAL`/`$EDITOR`, `ctrl+p` for markdown preview
 - Resolving / unresolving threads (applied immediately)
 - [x] Submit dialog (`S`) with a Comment / Approve / Request changes verdict; Approve and Request changes hidden on your own change; `esc` keeps the summary as a draft
 - [x] `SubmitReview` for GitHub and Gitea (one call, then replies), and for GitLab (draft notes, then bulk publish with `reviewer_state`, then approve; created draft notes are rolled back if one fails)

@@ -441,7 +441,7 @@ func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub fo
 					po.OldLine = gl.Ptr(int64(pos.OldLine))
 				}
 			}
-			opt.Note = gl.Ptr(pos.RangeNote(d.Body))
+			opt.Note = gl.Ptr(pos.RangeNote(gitlabSuggestions(d.Body, pos)))
 			opt.Position = po
 		}
 		if err := create(opt); err != nil {
@@ -489,4 +489,14 @@ func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub fo
 		}
 	}
 	return res, nil
+}
+
+// gitlabSuggestions rewrites suggestion fences for a range: GitLab anchors
+// the comment on the last line and needs `suggestion:-N+0` to cover the
+// N lines above it (GitHub and Gitea infer the range).
+func gitlabSuggestions(body string, pos *forge.Position) string {
+	if !pos.IsRange() || pos.StartSide != forge.SideNew || pos.Side != forge.SideNew {
+		return body
+	}
+	return strings.ReplaceAll(body, "```suggestion\n", fmt.Sprintf("```suggestion:-%d+0\n", pos.Line-pos.StartLine))
 }

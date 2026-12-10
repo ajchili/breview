@@ -33,6 +33,8 @@ type composer struct {
 	// confirmDiscard is set after esc on edited text; a second esc
 	// discards.
 	confirmDiscard bool
+	// preview holds the rendered markdown while previewing (ctrl+p).
+	preview string
 }
 
 const composerRows = 8 // title + textarea + hint
@@ -141,13 +143,7 @@ func (m *Model) startComment(reply bool) tea.Cmd {
 		m.composer = newComposer(fmt.Sprintf("Reply to @%s on %s", t.Comments[0].Author, t.Path), "", m.width)
 		m.composer.kind, m.composer.threadID = forge.DraftReply, t.ID
 	default:
-		pos, ok := m.linePosition(r)
-		if !ok {
-			m.status = "Move to a diff line to comment"
-			return nil
-		}
-		m.composer = newComposer(fmt.Sprintf("Comment on %s:%d (%s)", pos.Path, pos.Line, pos.Side), "", m.width)
-		m.composer.kind, m.composer.pos = forge.DraftInline, pos
+		return m.startLineComment(false)
 	}
 	m.clamp()
 	return textarea.Blink
@@ -184,6 +180,11 @@ func (m Model) handleComposerKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "ctrl+s":
 		m.saveComposer()
 		return m, nil
+	case "ctrl+e":
+		return m, m.openEditor()
+	case "ctrl+p":
+		m.togglePreview()
+		return m, nil
 	case "esc":
 		if c.ta.Value() == c.orig || c.confirmDiscard {
 			m.composer = nil
@@ -194,6 +195,9 @@ func (m Model) handleComposerKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		c.confirmDiscard = true
 		m.status = "Unsaved comment · ctrl+s to save · esc again to discard"
 		return m, nil
+	}
+	if c.preview != "" {
+		return m, nil // read-only while previewing
 	}
 	c.confirmDiscard = false
 	var cmd tea.Cmd
@@ -283,6 +287,12 @@ func (m Model) draftLines(di int) []string {
 	if d.Kind == forge.DraftReply {
 		head = "✎ pending reply"
 	}
+	if p := d.Position; p != nil && p.IsRange() {
+		head += fmt.Sprintf(" · lines %d–%d", p.StartLine, p.Line)
+	}
+	if strings.Contains(d.Body, "```suggestion") {
+		head += " · suggestion"
+	}
 	if d.Error != "" {
 		head += " · ⚠ failed to post: " + d.Error
 	}
@@ -326,9 +336,19 @@ func (m Model) renderDraftRow(r row, w int, selected bool) string {
 func (m Model) renderComposer() []string {
 	c := m.composer
 	title := draftStyle.Bold(true).Render("✎ " + c.title)
-	hint := style.Dim("ctrl+s save · esc cancel")
+	hint := style.Dim("ctrl+s save · ctrl+e $EDITOR · ctrl+p preview · esc cancel")
+	body := strings.Split(c.ta.View(), "\n")
+	if c.preview != "" {
+		hint = style.Dim("preview · ctrl+p edit · ctrl+s save · esc cancel")
+		body = strings.Split(c.preview, "\n")
+		// Keep the panel's height fixed.
+		for len(body) < composerRows-2 {
+			body = append(body, "")
+		}
+		body = body[:composerRows-2]
+	}
 	lines := []string{title}
-	lines = append(lines, strings.Split(c.ta.View(), "\n")...)
+	lines = append(lines, body...)
 	lines = append(lines, hint)
 	return lines
 }

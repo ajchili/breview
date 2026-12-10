@@ -295,3 +295,15 @@ func TestSubmitReview(t *testing.T) {
 		t.Errorf("deleted = %d, want the 1 created note rolled back", deleted)
 	}
 }
+
+func TestGitLabSuggestions(t *testing.T) {
+	body := "try:\n```suggestion\na\nb\n```\n"
+	rng := &forge.Position{Side: forge.SideNew, Line: 9, StartSide: forge.SideNew, StartLine: 7}
+	if got := gitlabSuggestions(body, rng); !strings.Contains(got, "```suggestion:-2+0\na") {
+		t.Errorf("range = %q", got)
+	}
+	single := &forge.Position{Side: forge.SideNew, Line: 9}
+	if got := gitlabSuggestions(body, single); got != body {
+		t.Errorf("single line should be unchanged: %q", got)
+	}
+}

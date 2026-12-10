@@ -102,6 +102,9 @@ type Model struct {
 	composer  *composer     // open comment editor, if any
 	submit    *submitDialog // open submit dialog, if any
 
+	visual       bool // selecting a line range (v)
+	visualAnchor row  // where the selection started
+
 	threads     []forge.Thread
 	threadsErr  error
 	fileThreads map[int][]int // file index → thread indices
@@ -254,6 +257,8 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
+	case editorDoneMsg:
+		m.applyEditor(msg)
 	case submittedMsg:
 		if msg.seq != m.seq {
 			return m, nil
@@ -608,11 +613,23 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 	case "]", "[", "z", "g":
 		m.pending = k
 	case "esc":
+		if m.visual {
+			m.visual = false
+			return m, nil
+		}
 		if m.query != "" {
 			m.clearSearch()
 			return m, nil
 		}
 		return m, func() tea.Msg { return BackMsg{} }
+	case "v":
+		if m.visual {
+			m.visual = false
+		} else {
+			m.startVisual()
+		}
+	case "C":
+		return m, m.startLineComment(true)
 	case "q", "backspace":
 		return m, func() tea.Msg { return BackMsg{} }
 	case "/":
@@ -874,10 +891,12 @@ func (m Model) View() string {
 		}
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · r reply · S submit · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · v range · C suggest · r reply · S submit · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"
+	case m.visual && m.status == "":
+		footer = "-- VISUAL -- j/k extend · c comment · C suggest · esc cancel"
 	case m.status != "":
 		footer = m.status
 	case m.query != "":
@@ -910,7 +929,11 @@ func (m Model) renderPanes(rows int) []string {
 	diffLines := make([]string, 0, rows)
 	end := min(len(m.rows), m.offset+rows)
 	for i := m.offset; i < end; i++ {
-		diffLines = append(diffLines, m.renderRow(m.rows[i], dw, i == m.cursor))
+		line := m.renderRow(m.rows[i], dw, i == m.cursor)
+		if i != m.cursor && m.inSelection(i) {
+			line = draftStyle.Render("▌") + ansi.TruncateLeft(line, 1, "")
+		}
+		diffLines = append(diffLines, line)
 	}
 	if tw == 0 {
 		return diffLines
