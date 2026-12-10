@@ -60,7 +60,7 @@ func newHarness(t *testing.T) *harness {
 			w.Write([]byte(`[{"number":4,"title":"Hello","repository":{"full_name":"team/app"},"user":{"login":"bob"}}]`))
 			return
 		}
-		w.Write([]byte(`{"login":"kirin"}`))
+		w.Write([]byte(`{"login":"kirin","username":"kirin"}`))
 	}))
 	t.Cleanup(h.server.Close)
 	return h
@@ -78,6 +78,10 @@ func (h *harness) run(args ...string) (string, string, error) {
 		ReadToken:  func(string) (string, error) { return h.token, nil },
 		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			h.ran = append(h.ran, strings.Join(append([]string{name}, args...), " "))
+			return []byte(h.runOut), h.runErr
+		},
+		RunInput: func(_ context.Context, stdin, name string, args ...string) ([]byte, error) {
+			h.ran = append(h.ran, strings.Join(append([]string{name}, args...), " ")+" <<"+stdin)
 			return []byte(h.runOut), h.runErr
 		},
 		RunTUI: func(opts tui.Options) error {
@@ -344,5 +348,31 @@ func TestRootWithoutAccountsPrintsHint(t *testing.T) {
 	}
 	if !strings.Contains(out, "breview auth add") {
 		t.Errorf("out = %q", out)
+	}
+}
+
+func TestAuthAddWithGlab(t *testing.T) {
+	h := newHarness(t)
+	h.runOut = "username=oauth2\npassword=good\npassword_expiry_utc=4102444800\n"
+	out, _, err := h.run("auth", "add", "work-gl", "--glab", "--api-url", h.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "gitlab.com as kirin via glab") {
+		t.Errorf("out = %q", out)
+	}
+	if len(h.ran) != 1 || h.ran[0] != "glab auth git-credential get <<protocol=https\nhost=gitlab.com\n\n" {
+		t.Errorf("ran %q", h.ran)
+	}
+	if len(h.store) != 0 {
+		t.Errorf("glab accounts must not write the keyring: %v", h.store)
+	}
+	c, _ := config.Load(h.cfg)
+	a, _ := c.Account("work-gl")
+	if a.Kind != config.GitLab || a.Host != "gitlab.com" || a.Auth != config.AuthGlab {
+		t.Errorf("account = %+v", a)
+	}
+	if _, _, err := h.run("auth", "add", "x", "--glab", "--gh"); err == nil {
+		t.Error("--glab and --gh together should fail")
 	}
 }

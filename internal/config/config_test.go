@@ -64,6 +64,9 @@ func TestValidate(t *testing.T) {
 		{"gh and command", Account{Name: "a", Kind: GitHub, Host: "g", Auth: AuthGH, TokenCommand: "x"}, "not both"},
 		{"unknown auth", Account{Name: "a", Kind: GitHub, Host: "g", Auth: "oauth"}, "not supported"},
 		{"gh_user without gh", Account{Name: "a", Kind: GitHub, Host: "g", GHUser: "me"}, "gh_user"},
+		{"glab ok", Account{Name: "a", Kind: GitLab, Host: "gitlab.com", Auth: AuthGlab}, ""},
+		{"glab on github", Account{Name: "a", Kind: GitHub, Host: "g", Auth: AuthGlab}, "only works for gitlab"},
+		{"glab and command", Account{Name: "a", Kind: GitLab, Host: "g", Auth: AuthGlab, TokenCommand: "x"}, "can't be combined"},
 		{"command ok", Account{Name: "a", Kind: GitLab, Host: "g", TokenCommand: "glab config get token"}, ""},
 	}
 	for _, tt := range tests {

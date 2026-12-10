@@ -40,7 +40,17 @@ func ForAccounts(accts []config.Account, tokens auth.Resolver, httpClient *http.
 			out = append(out, forge.Failed(a, err))
 			continue
 		}
-		p, err := New(a, token, httpx.Client(httpClient, a.Name, AuthHint(a, src)))
+		client := httpx.Client(httpClient, a.Name, AuthHint(a, src))
+		var p forge.Provider
+		if src == auth.SourceGlab {
+			// glab's OAuth tokens expire mid-session, so the client asks
+			// glab whenever it needs one (with its expiry, which Token
+			// above doesn't return).
+			ts := tokens.GlabTokenSource(a)
+			p, err = gitlab.NewWithTokenSource(a, ts, client)
+		} else {
+			p, err = New(a, token, client)
+		}
 		if err != nil {
 			out = append(out, forge.Failed(a, err))
 			continue
@@ -62,6 +72,8 @@ func AuthHint(a config.Account, src auth.Source) string {
 			host = "github.com"
 		}
 		return "Run `gh auth refresh --hostname " + host + "` (or `gh auth login`)."
+	case auth.SourceGlab:
+		return "Run `glab auth login --hostname " + a.Host + "`."
 	case auth.SourceCommand:
 		return "Check the account's token_command (`breview auth list`)."
 	case auth.SourceKeyring:

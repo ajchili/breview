@@ -2,7 +2,8 @@
 //
 // By default tokens live in the OS keyring under service "breview", keyed by
 // account name. An account can instead take its token from the gh CLI
-// (auth: gh) or from any command (token_command). An environment variable
+// (auth: gh), the glab CLI (auth: glab) or any command (token_command). An
+// environment variable
 // BREVIEW_TOKEN_<NAME> overrides all of these, which covers CI and headless
 // machines.
 package auth
@@ -33,6 +34,7 @@ const (
 	SourceEnv     Source = "env"
 	SourceKeyring Source = "keyring"
 	SourceGH      Source = "gh"
+	SourceGlab    Source = "glab"
 	SourceCommand Source = "command"
 	SourceNone    Source = "none"
 )
@@ -96,7 +98,18 @@ type Runner func(ctx context.Context, name string, args ...string) ([]byte, erro
 // ExecRunner runs commands with os/exec. A failing command's stderr is
 // included in the error.
 func ExecRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return ExecInputRunner(ctx, "", name, args...)
+}
+
+// InputRunner is a Runner that also feeds the command stdin.
+type InputRunner func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
+
+// ExecInputRunner is ExecRunner with stdin.
+func ExecInputRunner(ctx context.Context, stdin, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -120,6 +133,8 @@ type Resolver struct {
 	Store  Store
 	Getenv func(string) string // defaults to os.Getenv
 	Run    Runner              // defaults to ExecRunner
+	// RunInput runs glab's credential helper; defaults to ExecInputRunner.
+	RunInput InputRunner
 }
 
 // Token returns the account's token and where it came from.
@@ -134,6 +149,9 @@ func (r Resolver) Token(acct config.Account) (string, Source, error) {
 	switch {
 	case acct.Auth == config.AuthGH:
 		return r.fromGH(acct)
+	case acct.Auth == config.AuthGlab:
+		c, err := r.Glab(acct)
+		return c.Token, SourceGlab, err
 	case acct.TokenCommand != "":
 		return r.fromCommand(acct)
 	}
@@ -146,6 +164,8 @@ func SourceOf(acct config.Account) Source {
 	switch {
 	case acct.Auth == config.AuthGH:
 		return SourceGH
+	case acct.Auth == config.AuthGlab:
+		return SourceGlab
 	case acct.TokenCommand != "":
 		return SourceCommand
 	}

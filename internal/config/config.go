@@ -82,7 +82,8 @@ type Account struct {
 	// Username is cached by `breview auth add` after verifying the token.
 	Username string `yaml:"username,omitempty"`
 	// Auth selects the token source. Empty means the OS keyring; "gh" runs
-	// `gh auth token --hostname <host>` (GitHub accounts only).
+	// `gh auth token --hostname <host>` (GitHub accounts only); "glab" uses
+	// the glab CLI's login (GitLab accounts only).
 	Auth string `yaml:"auth,omitempty"`
 	// GHUser picks one of several gh accounts on the same host (auth: gh).
 	GHUser string `yaml:"gh_user,omitempty"`
@@ -91,8 +92,11 @@ type Account struct {
 	TokenCommand string `yaml:"token_command,omitempty"`
 }
 
-// AuthGH is the Account.Auth value that delegates to the gh CLI.
-const AuthGH = "gh"
+// Account.Auth values that delegate to a forge's CLI.
+const (
+	AuthGH   = "gh"
+	AuthGlab = "glab"
+)
 
 // UI holds display settings.
 type UI struct {
@@ -204,8 +208,15 @@ func ValidateAccount(a Account) error {
 		if a.TokenCommand != "" {
 			return fmt.Errorf("account %q: set either auth: gh or token_command, not both", a.Name)
 		}
+	case AuthGlab:
+		if a.Kind != GitLab {
+			return fmt.Errorf("account %q: auth: glab only works for gitlab accounts", a.Name)
+		}
+		if a.TokenCommand != "" || a.GHUser != "" {
+			return fmt.Errorf("account %q: auth: glab can't be combined with token_command or gh_user", a.Name)
+		}
 	default:
-		return fmt.Errorf("account %q: auth %q is not supported (leave it empty for the keyring, or use \"gh\")", a.Name, a.Auth)
+		return fmt.Errorf("account %q: auth %q is not supported (leave it empty for the keyring, or use \"gh\" or \"glab\")", a.Name, a.Auth)
 	}
 	return nil
 }

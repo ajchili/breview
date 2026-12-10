@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/oauth2"
+
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
@@ -324,5 +326,39 @@ func TestSetResolved(t *testing.T) {
 	}
 	if got != "PUT /api/v4/projects/grp%2Fapp/merge_requests/7/discussions/abc true" {
 		t.Errorf("got %q", got)
+	}
+}
+
+type countingSource struct{ n *int }
+
+func (c countingSource) Token() (*oauth2.Token, error) {
+	*c.n++
+	return &oauth2.Token{AccessToken: fmt.Sprintf("t%d", *c.n)}, nil
+}
+
+func TestTokenSourceSendsBearer(t *testing.T) {
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths = append(auths, r.Header.Get("Authorization")+"|"+r.Header.Get("PRIVATE-TOKEN"))
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/grp%2Fapp/merge_requests/7":
+			fmt.Fprint(w, `{"iid":7,"target_branch":"develop"}`)
+		default:
+			fmt.Fprint(w, `{"id":1,"http_url_to_repo":"https://gitlab.example/grp/app.git"}`)
+		}
+	}))
+	defer srv.Close()
+	n := 0
+	p, err := NewWithTokenSource(config.Account{Name: "l", Kind: config.GitLab, APIURL: srv.URL + "/api/v4"}, countingSource{&n}, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := p.CloneSource(context.Background(), forge.ChangeRef{Repo: "grp/app", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each use asks the source, so renewed tokens are picked up.
+	if len(auths) != 2 || auths[0] != "Bearer t1|" || auths[1] != "Bearer t2|" || src.Token != "t3" {
+		t.Errorf("auths = %q, clone token %q", auths, src.Token)
 	}
 }

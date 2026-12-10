@@ -28,7 +28,11 @@ func Whoami(ctx context.Context, client *http.Client, a config.Account, token st
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	case config.GitLab:
-		req.Header.Set("PRIVATE-TOKEN", token)
+		if a.Auth == config.AuthGlab { // may be an OAuth token, which needs Bearer
+			req.Header.Set("Authorization", "Bearer "+token)
+		} else {
+			req.Header.Set("PRIVATE-TOKEN", token)
+		}
 	case config.Gitea:
 		req.Header.Set("Authorization", "token "+token)
 	default:

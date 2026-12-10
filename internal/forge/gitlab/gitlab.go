@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	gl "gitlab.com/gitlab-org/api/client-go"
+	"golang.org/x/oauth2"
 
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/diff"
@@ -19,7 +20,7 @@ import (
 // Provider talks to one GitLab account.
 type Provider struct {
 	acct   config.Account
-	token  string
+	token  func() (string, error) // for git over HTTPS
 	client *gl.Client
 }
 
@@ -32,6 +33,28 @@ func New(acct config.Account, token string, httpClient *http.Client) (*Provider,
 	c, err := gl.NewClient(token, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("gitlab client for %q: %w", acct.Name, err)
+	}
+	return &Provider{acct: acct, token: func() (string, error) { return token, nil }, client: c}, nil
+}
+
+// NewWithTokenSource creates a provider whose token can change, such as
+// glab's OAuth tokens. They're sent as Bearer tokens, which GitLab also
+// accepts for personal access tokens.
+func NewWithTokenSource(acct config.Account, ts oauth2.TokenSource, httpClient *http.Client) (*Provider, error) {
+	opts := []gl.ClientOptionFunc{gl.WithBaseURL(acct.APIBaseURL())}
+	if httpClient != nil {
+		opts = append(opts, gl.WithHTTPClient(httpClient))
+	}
+	c, err := gl.NewAuthSourceClient(gl.OAuthTokenSource{TokenSource: ts}, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("gitlab client for %q: %w", acct.Name, err)
+	}
+	token := func() (string, error) {
+		t, err := ts.Token()
+		if err != nil {
+			return "", err
+		}
+		return t.AccessToken, nil
 	}
 	return &Provider{acct: acct, token: token, client: c}, nil
 }
@@ -386,13 +409,17 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 	if err != nil {
 		return forge.CloneSource{}, fmt.Errorf("get project %s: %w", ref.Repo, err)
 	}
+	token, err := p.token()
+	if err != nil {
+		return forge.CloneSource{}, err
+	}
 	return forge.CloneSource{
 		URL:      proj.HTTPURLToRepo,
 		HeadRef:  fmt.Sprintf("refs/merge-requests/%d/head", ref.Number),
 		BaseRef:  "refs/heads/" + mr.TargetBranch,
 		HeadSHA:  mr.SHA,
 		Username: "oauth2",
-		Token:    p.token,
+		Token:    token,
 	}, nil
 }
 

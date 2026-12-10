@@ -32,6 +32,7 @@ type addFlags struct {
 	host         string
 	apiURL       string
 	gh           bool
+	glab         bool
 	ghUser       string
 	tokenCommand string
 }
@@ -50,15 +51,17 @@ Token sources:
   (default)        prompt for a personal access token and store it in the OS
                    keyring; read from stdin when stdin is not a terminal
   --gh             use the gh CLI's login (` + "`gh auth token`" + `); nothing is stored
-  --token-command  run a command that prints the token, e.g. glab, pass or op
+  --glab           use the glab CLI's login (token or ` + "`glab auth login --web`" + `);
+                   nothing is stored, and expiring OAuth tokens are renewed by glab
+  --token-command  run a command that prints the token, e.g. pass or op
 
 BREVIEW_TOKEN_<NAME> in the environment always overrides the configured source.
 
 ` + tokenScopesHelp,
 		Example: `  breview auth add work-gh --gh
   breview auth add other-gh --gh --gh-user my-other-login
-  breview auth add corp-gitlab --kind gitlab --host gitlab.corp.example \
-      --token-command "glab config get token --host gitlab.corp.example"
+  breview auth add work-gitlab --glab
+  breview auth add corp-gitlab --glab --host gitlab.corp.example
   breview auth add home-gitea --kind gitea --host git.home.lan`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -68,7 +71,7 @@ BREVIEW_TOKEN_<NAME> in the environment always overrides the configured source.
 			}
 			f.kind = config.Kind(kind)
 			flagsSet := false
-			for _, n := range []string{"kind", "host", "api-url", "gh", "gh-user", "token-command"} {
+			for _, n := range []string{"kind", "host", "api-url", "gh", "glab", "gh-user", "token-command"} {
 				flagsSet = flagsSet || cmd.Flags().Changed(n)
 			}
 			acct, err := accountForAdd(c, args[0], f, flagsSet)
@@ -118,6 +121,8 @@ BREVIEW_TOKEN_<NAME> in the environment always overrides the configured source.
 			switch source {
 			case auth.SourceGH:
 				via = " via gh"
+			case auth.SourceGlab:
+				via = " via glab"
 			case auth.SourceCommand:
 				via = " via token_command"
 			}
@@ -125,13 +130,14 @@ BREVIEW_TOKEN_<NAME> in the environment always overrides the configured source.
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&kind, "kind", "", "forge kind: github, gitlab or gitea (required for new accounts; implied by --gh)")
-	cmd.Flags().StringVar(&f.host, "host", "", "forge hostname (default github.com for github)")
+	cmd.Flags().StringVar(&kind, "kind", "", "forge kind: github, gitlab or gitea (required for new accounts; implied by --gh and --glab)")
+	cmd.Flags().StringVar(&f.host, "host", "", "forge hostname (default github.com for github, gitlab.com for gitlab)")
 	cmd.Flags().StringVar(&f.apiURL, "api-url", "", "override the API base URL")
 	cmd.Flags().BoolVar(&f.gh, "gh", false, "get the token from the gh CLI instead of storing one")
+	cmd.Flags().BoolVar(&f.glab, "glab", false, "get the token from the glab CLI instead of storing one")
 	cmd.Flags().StringVar(&f.ghUser, "gh-user", "", "with --gh, which gh account to use when several are logged in")
 	cmd.Flags().StringVar(&f.tokenCommand, "token-command", "", "shell command that prints the token")
-	cmd.MarkFlagsMutuallyExclusive("gh", "token-command")
+	cmd.MarkFlagsMutuallyExclusive("gh", "glab", "token-command")
 	return cmd
 }
 
@@ -150,15 +156,24 @@ func accountForAdd(c *config.Config, name string, f addFlags, flagsSet bool) (co
 	if f.kind == "" && f.gh {
 		f.kind = config.GitHub
 	}
+	if f.kind == "" && f.glab {
+		f.kind = config.GitLab
+	}
 	if f.kind == "" {
 		return config.Account{}, fmt.Errorf("--kind is required for new account %q", name)
 	}
 	if f.host == "" && f.kind == config.GitHub {
 		f.host = "github.com"
 	}
+	if f.host == "" && f.kind == config.GitLab && f.glab {
+		f.host = "gitlab.com"
+	}
 	acct := config.Account{Name: name, Kind: f.kind, Host: f.host, APIURL: f.apiURL, TokenCommand: f.tokenCommand, GHUser: f.ghUser}
-	if f.gh {
+	switch {
+	case f.gh:
 		acct.Auth = config.AuthGH
+	case f.glab:
+		acct.Auth = config.AuthGlab
 	}
 	if err := config.ValidateAccount(acct); err != nil {
 		return config.Account{}, err

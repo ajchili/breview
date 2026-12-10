@@ -9,19 +9,22 @@ A terminal UI for reviewing pull/merge requests across GitHub, GitLab and Gitea.
 breview auth add work-gh --gh
 breview auth add other-gh --gh --gh-user my-other-login   # several gh accounts
 
+# GitLab: reuse your glab CLI login (token or `glab auth login --web`)
+breview auth add work-gitlab --glab
+breview auth add corp-gitlab --glab --host gitlab.corp.example
+
 # Any forge: a personal access token, stored in the OS keyring
 breview auth add home-gitea --kind gitea --host git.home.lan
 echo "$TOKEN" | breview auth add corp-gitlab --kind gitlab --host gitlab.corp.example
 
 # Any forge: a command that prints the token
-breview auth add corp-gitlab --kind gitlab --host gitlab.corp.example \
-  --token-command "glab config get token --host gitlab.corp.example"
+breview auth add home-gitea --kind gitea --host git.home.lan --token-command "pass show gitea"
 
 breview auth list
 breview auth remove work-gh
 ```
 
-Every token is checked against the forge before the account is saved. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
+Every token is checked against the forge before the account is saved. With `--glab`, breview asks glab for the token each session and again before an OAuth login expires (glab renews it), so nothing goes stale. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
 
 ## Colors
 
