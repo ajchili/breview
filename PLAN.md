@@ -236,16 +236,18 @@ accounts:
 
 **M3 — Diff view** (in progress)
 - [x] Unified diff parser (full `git diff` and per-file hunks), file tree, scrollable diff
-- [ ] Syntax highlighting (Chroma)
+- [x] Syntax highlighting (Chroma, GitHub light/dark colors) with tinted add/remove backgrounds
 - [x] Unified layout · [ ] side-by-side toggle
-- [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [ ] threads (`n`/`N`) · [ ] search (`/`)
+- [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`) · [ ] search (`/`)
 - [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
-- [ ] Existing inline threads shown at their lines
+- [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
 - [ ] Marking files viewed (GitHub sync, local storage elsewhere)
-- [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [ ] discussion badges (need threads)
+- [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [x] `💬 N` badges, and `n`/`N` open collapsed files that have threads
 - Notes:
   - Open the diff with `d` or `enter` on the detail page.
   - Files the forge won't return a diff for (too large) show a note pointing to `o`. The local clone path will fix that.
+  - GitHub's REST API doesn't report whether a thread is resolved (only GraphQL does), so GitHub threads always show as unresolved for now.
+  - Gitea threads are built by grouping review comments that share a path, side and line. Gitea's API has no explicit thread ID.
 
 **M4 — Draft reviews and submit**
 - Local draft store and the pending-comment display in the diff view

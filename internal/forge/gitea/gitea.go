@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -336,4 +337,86 @@ func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.Fil
 		return nil, fmt.Errorf("parse diff for %s: %w", ref, err)
 	}
 	return files, nil
+}
+
+type reviewComment struct {
+	ID               int64     `json:"id"`
+	Body             string    `json:"body"`
+	Path             string    `json:"path"`
+	Position         int       `json:"position"`
+	OriginalPosition int       `json:"original_position"`
+	CreatedAt        time.Time `json:"created_at"`
+	User             struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Resolver *struct {
+		Login string `json:"login"`
+	} `json:"resolver"`
+}
+
+// ListThreads implements forge.Provider. Gitea exposes inline comments per
+// review; comments on the same path, side and line form one thread. A
+// positive position is a line in the new file; otherwise original_position
+// is a line in the old file.
+func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forge.Thread, error) {
+	base := fmt.Sprintf("%s/pulls/%d/reviews", repoPath(ref), ref.Number)
+	var reviews []struct {
+		ID            int64 `json:"id"`
+		CommentsCount int   `json:"comments_count"`
+	}
+	for page := 1; ; page++ {
+		var batch []struct {
+			ID            int64 `json:"id"`
+			CommentsCount int   `json:"comments_count"`
+		}
+		q := url.Values{"limit": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
+		if err := p.get(ctx, base+"?"+q.Encode(), &batch); err != nil {
+			return nil, fmt.Errorf("list reviews for %s: %w", ref, err)
+		}
+		reviews = append(reviews, batch...)
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	type key struct {
+		path string
+		side forge.Side
+		line int
+	}
+	threads := map[key]*forge.Thread{}
+	var order []key
+	for _, r := range reviews {
+		if r.CommentsCount == 0 {
+			continue
+		}
+		var comments []reviewComment
+		if err := p.get(ctx, fmt.Sprintf("%s/%d/comments", base, r.ID), &comments); err != nil {
+			return nil, fmt.Errorf("list review comments for %s: %w", ref, err)
+		}
+		for _, c := range comments {
+			k := key{c.Path, forge.SideNew, c.Position}
+			if c.Position <= 0 {
+				k = key{c.Path, forge.SideOld, c.OriginalPosition}
+			}
+			t, ok := threads[k]
+			if !ok {
+				t = &forge.Thread{ID: strconv.FormatInt(c.ID, 10), Path: k.path, Side: k.side, Line: k.line}
+				threads[k] = t
+				order = append(order, k)
+			}
+			if c.Resolver != nil {
+				t.Resolved = true
+			}
+			t.Comments = append(t.Comments, forge.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt})
+		}
+	}
+	out := make([]forge.Thread, 0, len(order))
+	for _, k := range order {
+		t := threads[k]
+		slices.SortStableFunc(t.Comments, func(a, b forge.Comment) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		out = append(out, *t)
+	}
+	forge.SortThreads(out)
+	return out, nil
 }

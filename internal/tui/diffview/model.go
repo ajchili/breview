@@ -8,8 +8,10 @@ package diffview
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -18,6 +20,7 @@ import (
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/highlight"
 )
 
 // BackMsg asks the parent to return to the detail view.
@@ -32,6 +35,10 @@ type Options struct {
 	OpenURL  func(string) error
 	Width    int
 	Height   int
+	// Dark selects the syntax-highlighting and diff background palette.
+	Dark bool
+	// Now returns the current time (for comment ages). Optional.
+	Now func() time.Time
 }
 
 type rowKind int
@@ -41,14 +48,17 @@ const (
 	rowHunk
 	rowLine
 	rowNote
+	rowThread
 )
 
 type row struct {
-	kind rowKind
-	file int // index into Model.files
-	hunk int
-	line diff.Line
-	text string // hunk header or note text
+	kind   rowKind
+	file   int // index into Model.files
+	hunk   int
+	li     int // line index within the hunk
+	line   diff.Line
+	text   string // hunk header, note, or one display line of a thread
+	thread int    // index into Model.threads for rowThread
 }
 
 // Model is the diff view.
@@ -61,6 +71,14 @@ type Model struct {
 	inGroup   []bool // file matched a collapse pattern
 	collapsed []bool // file is currently collapsed
 	rows      []row
+
+	threads     []forge.Thread
+	threadsErr  error
+	fileThreads map[int][]int // file index → thread indices
+	expanded    map[int]bool  // thread index → shown in full (resolved threads start folded)
+
+	hl      *highlight.Highlighter
+	hlCache map[[3]int]string // (file, hunk, line) → highlighted text
 
 	cursor, offset int
 	width, height  int
@@ -79,12 +97,24 @@ type loadedMsg struct {
 	err   error
 }
 
+type threadsMsg struct {
+	seq     uint64
+	threads []forge.Thread
+	err     error
+}
+
 type openedMsg struct{ err error }
 
 // New creates the view. Call Init to start loading.
 func New(opts Options) Model {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	return Model{
 		opts:     opts,
+		hl:       highlight.New(opts.Dark),
+		hlCache:  map[[3]int]string{},
+		expanded: map[int]bool{},
 		seq:      nextSeq.Add(1),
 		width:    max(opts.Width, 20),
 		height:   max(opts.Height, 5),
@@ -93,13 +123,19 @@ func New(opts Options) Model {
 	}
 }
 
-// Init starts loading the diff.
+// Init starts loading the diff and its comment threads.
 func (m Model) Init() tea.Cmd {
 	p, ref, seq := m.opts.Provider, m.opts.Summary.Ref, m.seq
-	return func() tea.Msg {
-		files, err := p.GetDiff(context.Background(), ref)
-		return loadedMsg{seq, files, err}
-	}
+	return tea.Batch(
+		func() tea.Msg {
+			files, err := p.GetDiff(context.Background(), ref)
+			return loadedMsg{seq, files, err}
+		},
+		func() tea.Msg {
+			ts, err := p.ListThreads(context.Background(), ref)
+			return threadsMsg{seq, ts, err}
+		},
+	)
 }
 
 // Update handles messages.
@@ -107,7 +143,20 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.clamp()
+		m.rebuildKeepingCursor() // thread text wraps to the width
+	case threadsMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.threads, m.threadsErr = msg.threads, msg.err
+		for i, t := range m.threads {
+			m.expanded[i] = !t.Resolved
+		}
+		m.indexThreads()
+		m.rebuildKeepingCursor()
+		if msg.err != nil {
+			m.status = "Could not load comments: " + msg.err.Error()
+		}
 	case loadedMsg:
 		if msg.seq != m.seq {
 			return m, nil
@@ -140,7 +189,61 @@ func (m *Model) setFiles(files []diff.File) {
 	}
 	m.order = append(regular, group...) //nolint:gocritic // regular is local; reusing it is intended
 	m.cursor, m.offset = 0, 0
+	m.hlCache = map[[3]int]string{}
+	m.indexThreads()
 	m.rebuild()
+}
+
+// indexThreads maps threads to files by path (new path, or old path for
+// threads on removed lines). Threads on files not in the diff are dropped.
+func (m *Model) indexThreads() {
+	m.fileThreads = map[int][]int{}
+	if len(m.files) == 0 {
+		return
+	}
+	byPath := map[string]int{}
+	for i, f := range m.files {
+		byPath[f.OldPath] = i
+		byPath[f.NewPath] = i
+	}
+	for ti, t := range m.threads {
+		if fi, ok := byPath[t.Path]; ok {
+			m.fileThreads[fi] = append(m.fileThreads[fi], ti)
+		}
+	}
+}
+
+// rebuildKeepingCursor rebuilds rows and keeps the cursor on the same file
+// (and line, when it still exists).
+func (m *Model) rebuildKeepingCursor() {
+	if len(m.rows) == 0 {
+		m.rebuild()
+		return
+	}
+	prev := m.rows[min(m.cursor, len(m.rows)-1)]
+	m.rebuild()
+	for i, r := range m.rows {
+		if r.file == prev.file && r.kind == prev.kind && r.hunk == prev.hunk && r.li == prev.li && r.thread == prev.thread {
+			m.cursor = i
+			break
+		}
+	}
+	m.clamp()
+}
+
+type anchor struct {
+	side forge.Side
+	line int
+}
+
+func lineAnchors(l diff.Line) []anchor {
+	switch l.Kind {
+	case diff.Add:
+		return []anchor{{forge.SideNew, l.New}}
+	case diff.Del:
+		return []anchor{{forge.SideOld, l.Old}}
+	}
+	return []anchor{{forge.SideNew, l.New}, {forge.SideOld, l.Old}}
 }
 
 func (m *Model) rebuild() {
@@ -150,6 +253,27 @@ func (m *Model) rebuild() {
 		m.rows = append(m.rows, row{kind: rowFile, file: fi})
 		if m.collapsed[fi] {
 			continue
+		}
+		// Which of this file's threads land on a visible line?
+		atLine := map[anchor][]int{}
+		for _, ti := range m.fileThreads[fi] {
+			t := m.threads[ti]
+			atLine[anchor{t.Side, t.Line}] = append(atLine[anchor{t.Side, t.Line}], ti)
+		}
+		placed := map[int]bool{}
+		for _, h := range f.Hunks {
+			for _, l := range h.Lines {
+				for _, a := range lineAnchors(l) {
+					for _, ti := range atLine[a] {
+						placed[ti] = true
+					}
+				}
+			}
+		}
+		for _, ti := range m.fileThreads[fi] {
+			if !placed[ti] {
+				m.appendThread(fi, ti)
+			}
 		}
 		note := func(s string) { m.rows = append(m.rows, row{kind: rowNote, file: fi, text: s}) }
 		switch {
@@ -165,12 +289,142 @@ func (m *Model) rebuild() {
 		for hi, h := range f.Hunks {
 			m.rows = append(m.rows, row{kind: rowHunk, file: fi, hunk: hi,
 				text: fmt.Sprintf("@@ -%d,%d +%d,%d @@ %s", h.OldStart, h.OldLines, h.NewStart, h.NewLines, h.Section)})
-			for _, l := range h.Lines {
-				m.rows = append(m.rows, row{kind: rowLine, file: fi, hunk: hi, line: l})
+			for li, l := range h.Lines {
+				m.rows = append(m.rows, row{kind: rowLine, file: fi, hunk: hi, li: li, line: l})
+				done := map[int]bool{}
+				for _, a := range lineAnchors(l) {
+					for _, ti := range atLine[a] {
+						if !done[ti] {
+							done[ti] = true
+							m.appendThread(fi, ti)
+						}
+					}
+				}
 			}
 		}
 	}
 	m.clamp()
+}
+
+const threadIndent = 11 // aligns thread boxes with the code column
+
+// appendThread adds a thread's display rows (one row per wrapped line).
+func (m *Model) appendThread(fi, ti int) {
+	for _, text := range m.threadLines(ti) {
+		m.rows = append(m.rows, row{kind: rowThread, file: fi, thread: ti, text: text})
+	}
+}
+
+func (m Model) threadLines(ti int) []string {
+	t := m.threads[ti]
+	w := max(20, m.diffWidth()-threadIndent-3)
+	now := m.opts.Now()
+	head := func(c forge.Comment) string {
+		s := "@" + c.Author
+		if !c.CreatedAt.IsZero() {
+			s += " · " + shortAgo(now.Sub(c.CreatedAt))
+		}
+		return s
+	}
+	var tags []string
+	if t.Resolved {
+		tags = append(tags, "resolved")
+	}
+	if t.Outdated() {
+		tags = append(tags, "outdated")
+	}
+	first := "💬 " + head(t.Comments[0])
+	if len(tags) > 0 {
+		first += " · " + strings.Join(tags, " · ")
+	}
+	if !m.expanded[ti] {
+		n := len(t.Comments)
+		plural := "s"
+		if n == 1 {
+			plural = ""
+		}
+		return []string{fmt.Sprintf("%s · %d comment%s · enter to expand", first, n, plural)}
+	}
+	out := []string{first}
+	for ci, c := range t.Comments {
+		indent := ""
+		if ci > 0 {
+			out = append(out, "↳ "+head(c))
+			indent = "  "
+		}
+		for _, l := range wrap(strings.TrimSpace(c.Body), w-len(indent)) {
+			out = append(out, indent+l)
+		}
+	}
+	return out
+}
+
+// wrap breaks text into lines of at most w cells, preserving blank lines.
+func wrap(text string, w int) []string {
+	var out []string
+	for _, para := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(para) == "" {
+			out = append(out, "")
+			continue
+		}
+		line := ""
+		for _, word := range strings.Fields(para) {
+			switch {
+			case line == "":
+				line = word
+			case ansi.StringWidth(line)+1+ansi.StringWidth(word) <= w:
+				line += " " + word
+			default:
+				out = append(out, line)
+				line = word
+			}
+			for ansi.StringWidth(line) > w { // hard-break very long words
+				out = append(out, ansi.Truncate(line, w, ""))
+				line = ansi.TruncateLeft(line, w, "")
+			}
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func shortAgo(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", max(0, int(d.Minutes())))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+}
+
+// jumpThread moves to the next/previous thread, expanding a collapsed file
+// that has threads on the way, so discussion is never hidden.
+func (m *Model) jumpThread(dir int) {
+	isThreadStart := func(i int) bool {
+		return m.rows[i].kind == rowThread && (i == 0 || m.rows[i-1].kind != rowThread || m.rows[i-1].thread != m.rows[i].thread)
+	}
+	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
+		r := m.rows[i]
+		if r.kind == rowFile && m.collapsed[r.file] && len(m.fileThreads[r.file]) > 0 {
+			m.collapsed[r.file] = false
+			m.rebuild()
+			h := m.headerRow(r.file)
+			for j := h + 1; j < len(m.rows) && m.rows[j].file == r.file; j++ {
+				if m.rows[j].kind == rowThread {
+					m.cursor = j
+					break
+				}
+			}
+			m.clamp()
+			return
+		}
+		if isThreadStart(i) && (dir > 0 || m.rows[i].thread != m.rows[m.cursor].thread || m.rows[m.cursor].kind != rowThread) {
+			m.cursor = i
+			m.clamp()
+			return
+		}
+	}
 }
 
 func (m Model) handleKey(k string) (Model, tea.Cmd) {
@@ -216,7 +470,25 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 	case "home":
 		m.move(-len(m.rows))
 	case "enter":
-		m.toggleCurrent()
+		if m.cursor < len(m.rows) && m.rows[m.cursor].kind == rowThread {
+			ti := m.rows[m.cursor].thread
+			m.expanded[ti] = !m.expanded[ti]
+			m.rebuildKeepingCursor()
+			// Land on the thread's first row.
+			for i, r := range m.rows {
+				if r.kind == rowThread && r.thread == ti {
+					m.cursor = i
+					break
+				}
+			}
+			m.clamp()
+		} else {
+			m.toggleCurrent()
+		}
+	case "n":
+		m.jumpThread(1)
+	case "N":
+		m.jumpThread(-1)
 	case "t":
 		m.showTree = !m.showTree
 	case "o":
@@ -350,16 +622,17 @@ func (m Model) groupCount() (total, collapsed int) {
 }
 
 var (
-	boldStyle  = lipgloss.NewStyle().Bold(true)
-	dimStyle   = lipgloss.NewStyle().Faint(true)
-	refStyle   = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
-	addStyle   = lipgloss.NewStyle().Foreground(lipgloss.Green)
-	delStyle   = lipgloss.NewStyle().Foreground(lipgloss.Red)
-	hunkStyle  = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Faint(true)
-	fileStyle  = lipgloss.NewStyle().Bold(true)
-	cursorSty  = lipgloss.NewStyle().Reverse(true)
-	treeSelSty = lipgloss.NewStyle().Reverse(true)
-	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	boldStyle   = lipgloss.NewStyle().Bold(true)
+	dimStyle    = lipgloss.NewStyle().Faint(true)
+	refStyle    = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
+	addStyle    = lipgloss.NewStyle().Foreground(lipgloss.Green)
+	delStyle    = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	hunkStyle   = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Faint(true)
+	fileStyle   = lipgloss.NewStyle().Bold(true)
+	cursorSty   = lipgloss.NewStyle().Reverse(true)
+	treeSelSty  = lipgloss.NewStyle().Reverse(true)
+	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	threadStyle = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
 
 // View renders the diff view.
@@ -396,12 +669,19 @@ func (m Model) View() string {
 		b.WriteString("\n")
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	if m.status != "" {
 		footer = m.status
 	}
 	b.WriteString(dimStyle.Render(ansi.Truncate(footer, m.width, "…")))
 	return b.String()
+}
+
+func (m Model) diffWidth() int {
+	if tw := m.treeWidth(); tw > 0 {
+		return m.width - tw - 1
+	}
+	return m.width
 }
 
 func (m Model) treeWidth() int {
@@ -518,14 +798,17 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		}
 		counts := fmt.Sprintf("+%d −%d", f.Additions, f.Deletions)
 		tag := ""
+		if n := len(m.fileThreads[r.file]); n > 0 {
+			tag += fmt.Sprintf("  💬 %d", n)
+		}
 		if m.collapsed[r.file] {
-			tag = "  [collapsed]"
+			tag += "  [collapsed]"
 		}
 		plain = fmt.Sprintf("%s %s  %s%s", arrow, name, counts, tag)
 		if m.collapsed[r.file] {
 			styled = dimStyle.Render(plain)
 		} else {
-			styled = fileStyle.Render(arrow+" "+name) + "  " + addStyle.Render(fmt.Sprintf("+%d", f.Additions)) + " " + delStyle.Render(fmt.Sprintf("−%d", f.Deletions))
+			styled = fileStyle.Render(arrow+" "+name) + "  " + addStyle.Render(fmt.Sprintf("+%d", f.Additions)) + " " + delStyle.Render(fmt.Sprintf("−%d", f.Deletions)) + threadStyle.Render(tag)
 		}
 	case rowHunk:
 		plain = r.text
@@ -551,19 +834,61 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		text := strings.ReplaceAll(l.Text, "\t", "    ")
 		gutter := fmt.Sprintf("%4s %4s ", oldN, newN)
 		plain = gutter + mark + text
-		body := ansi.Truncate(mark+text, max(1, w-len(gutter)), "…")
+		key := [3]int{r.file, r.hunk, r.li}
+		code, ok := m.hlCache[key]
+		if !ok {
+			code = m.hl.Line(f.Path(), text, m.lineBG(l.Kind))
+			m.hlCache[key] = code
+		}
+		markStyle := lipgloss.NewStyle()
 		switch l.Kind {
 		case diff.Add:
-			body = addStyle.Render(body)
+			markStyle = addStyle
 		case diff.Del:
-			body = delStyle.Render(body)
+			markStyle = delStyle
 		}
-		styled = dimStyle.Render(gutter) + body
+		if bg := m.lineBG(l.Kind); bg != nil {
+			markStyle = markStyle.Background(bg)
+		}
+		styled = dimStyle.Render(gutter) + markStyle.Render(mark) + code
+		// Extend the add/remove background to the pane edge.
+		if bg := m.lineBG(l.Kind); bg != nil {
+			if fill := w - ansi.StringWidth(plain); fill > 0 {
+				styled += lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", fill))
+			}
+		}
+	case rowThread:
+		plain = strings.Repeat(" ", threadIndent) + "┃ " + r.text
+		bar := threadStyle.Render("┃ ")
+		text := r.text
+		if strings.HasPrefix(text, "💬") || strings.HasPrefix(text, "↳") {
+			text = boldStyle.Render(text)
+		}
+		if m.threads[r.thread].Resolved {
+			bar, text = dimStyle.Render("┃ "), dimStyle.Render(r.text)
+		}
+		styled = strings.Repeat(" ", threadIndent) + bar + text
 	}
 	if selected {
 		return cursorSty.Render(pad(ansi.Truncate(plain, w, "…"), w))
 	}
 	return ansi.Truncate(styled, w, "…")
+}
+
+// lineBG is the background behind added/removed lines, tuned for the
+// terminal's light or dark theme.
+func (m Model) lineBG(k diff.LineKind) color.Color {
+	switch {
+	case k == diff.Add && m.opts.Dark:
+		return lipgloss.Color("#12261e")
+	case k == diff.Add:
+		return lipgloss.Color("#e6ffec")
+	case k == diff.Del && m.opts.Dark:
+		return lipgloss.Color("#2d1215")
+	case k == diff.Del:
+		return lipgloss.Color("#ffebe9")
+	}
+	return nil
 }
 
 // pad pads s with spaces to exactly w cells (truncating if longer).

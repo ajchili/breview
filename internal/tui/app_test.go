@@ -107,3 +107,6 @@ func TestOpenDetailAndBack(t *testing.T) {
 		t.Error("app should use the alternate screen")
 	}
 }
+func (fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
+	return nil, nil
+}

@@ -1,0 +1,56 @@
+package forge
+
+import (
+	"slices"
+	"time"
+)
+
+// Side is which version of a file an inline comment is attached to.
+type Side string
+
+// Sides.
+const (
+	SideOld Side = "old" // the left / base version (removed lines)
+	SideNew Side = "new" // the right / head version (added and context lines)
+)
+
+// Comment is one comment in a thread.
+type Comment struct {
+	ID        string
+	Author    string
+	Body      string
+	CreatedAt time.Time
+}
+
+// Thread is an inline discussion anchored to a line of a file.
+type Thread struct {
+	ID   string
+	Path string
+	Side Side
+	// Line is the line number on Side. 0 means the anchor no longer maps to
+	// the current diff (outdated).
+	Line     int
+	Resolved bool
+	Comments []Comment
+}
+
+// Outdated reports whether the thread no longer anchors to a current line.
+func (t Thread) Outdated() bool { return t.Line == 0 }
+
+// SortThreads orders threads by path, then line, then first comment time.
+func SortThreads(ts []Thread) {
+	slices.SortStableFunc(ts, func(a, b Thread) int {
+		switch {
+		case a.Path != b.Path:
+			if a.Path < b.Path {
+				return -1
+			}
+			return 1
+		case a.Line != b.Line:
+			return a.Line - b.Line
+		case len(a.Comments) > 0 && len(b.Comments) > 0:
+			return a.Comments[0].CreatedAt.Compare(b.Comments[0].CreatedAt)
+		}
+		return 0
+	})
+}

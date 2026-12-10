@@ -167,3 +167,35 @@ func TestGetDiff(t *testing.T) {
 		t.Errorf("deleted = %+v", files[3])
 	}
 }
+
+func TestListThreads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/repos/o/r/pulls/7/comments" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `[
+			{"id":1,"path":"a.go","line":10,"side":"RIGHT","body":"root","user":{"login":"bob"},"created_at":"2026-12-01T00:00:00Z"},
+			{"id":2,"in_reply_to_id":1,"path":"a.go","line":10,"side":"RIGHT","body":"reply","user":{"login":"alice"},"created_at":"2026-12-02T00:00:00Z"},
+			{"id":3,"path":"a.go","line":4,"side":"LEFT","body":"old side","user":{"login":"carol"}},
+			{"id":4,"path":"b.go","line":null,"original_line":7,"side":"RIGHT","body":"outdated","user":{"login":"dave"}}]`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, Host: "ghe", APIURL: srv.URL + "/api/v3"}, "tok", srv.Client())
+	ts, err := p.ListThreads(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 3 {
+		t.Fatalf("threads = %+v", ts)
+	}
+	// Sorted by path then line.
+	if ts[0].Line != 4 || ts[0].Side != forge.SideOld {
+		t.Errorf("[0] = %+v", ts[0])
+	}
+	if ts[1].Line != 10 || len(ts[1].Comments) != 2 || ts[1].Comments[1].Body != "reply" {
+		t.Errorf("[1] = %+v", ts[1])
+	}
+	if ts[2].Path != "b.go" || !ts[2].Outdated() {
+		t.Errorf("[2] = %+v", ts[2])
+	}
+}

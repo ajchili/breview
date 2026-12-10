@@ -147,3 +147,35 @@ func TestGetDiff(t *testing.T) {
 		t.Errorf("files = %+v", files)
 	}
 }
+
+func TestListThreads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/team/app/pulls/4/reviews":
+			fmt.Fprint(w, `[{"id":10,"comments_count":2},{"id":11,"comments_count":1},{"id":12,"comments_count":0}]`)
+		case "/api/v1/repos/team/app/pulls/4/reviews/10/comments":
+			fmt.Fprint(w, `[{"id":1,"path":"a.go","position":8,"body":"root","user":{"login":"bob"},"created_at":"2026-12-01T00:00:00Z"},
+				{"id":2,"path":"a.go","position":0,"original_position":3,"body":"old side","user":{"login":"carol"},"resolver":{"login":"bob"}}]`)
+		case "/api/v1/repos/team/app/pulls/4/reviews/11/comments":
+			fmt.Fprint(w, `[{"id":3,"path":"a.go","position":8,"body":"reply","user":{"login":"alice"},"created_at":"2026-12-02T00:00:00Z"}]`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "h", Kind: config.Gitea, Host: "h", APIURL: srv.URL + "/api/v1"}, "tok", srv.Client())
+	ts, err := p.ListThreads(context.Background(), forge.ChangeRef{Repo: "team/app", Number: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 2 {
+		t.Fatalf("threads = %+v", ts)
+	}
+	if ts[0].Side != forge.SideOld || ts[0].Line != 3 || !ts[0].Resolved {
+		t.Errorf("[0] = %+v", ts[0])
+	}
+	if ts[1].Line != 8 || len(ts[1].Comments) != 2 || ts[1].Comments[1].Author != "alice" {
+		t.Errorf("replies across reviews should join one thread: %+v", ts[1])
+	}
+}

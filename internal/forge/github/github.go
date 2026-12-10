@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	gh "github.com/google/go-github/v93/github"
@@ -291,5 +292,54 @@ func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.Fil
 		}
 		opts.Page = resp.NextPage
 	}
+	return out, nil
+}
+
+// ListThreads implements forge.Provider using PR review comments, grouped by
+// their reply root. Resolution state is only available through GraphQL, so
+// GitHub threads are reported unresolved for now.
+func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forge.Thread, error) {
+	owner, name := splitRepo(ref.Repo)
+	var all []*gh.PullRequestComment
+	opts := &gh.PullRequestListCommentsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
+	for {
+		cs, resp, err := p.client.PullRequests.ListComments(ctx, owner, name, int(ref.Number), opts)
+		if err != nil {
+			return nil, fmt.Errorf("list review comments for %s: %w", ref, err)
+		}
+		all = append(all, cs...)
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+
+	byID := map[int64]*forge.Thread{}
+	var order []int64
+	for _, c := range all {
+		comment := forge.Comment{
+			ID:        strconv.FormatInt(c.GetID(), 10),
+			Author:    c.GetUser().GetLogin(),
+			Body:      c.GetBody(),
+			CreatedAt: c.GetCreatedAt().Time,
+		}
+		if root := c.GetInReplyTo(); root != 0 {
+			if t, ok := byID[root]; ok {
+				t.Comments = append(t.Comments, comment)
+				continue
+			}
+		}
+		t := &forge.Thread{ID: comment.ID, Path: c.GetPath(), Side: forge.SideNew, Line: c.GetLine(), Comments: []forge.Comment{comment}}
+		if c.GetSide() == "LEFT" {
+			t.Side = forge.SideOld
+		}
+		byID[c.GetID()] = t
+		order = append(order, c.GetID())
+	}
+	out := make([]forge.Thread, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byID[id])
+	}
+	forge.SortThreads(out)
 	return out, nil
 }

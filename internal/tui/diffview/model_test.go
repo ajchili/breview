@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -15,8 +16,9 @@ import (
 )
 
 type fakeProvider struct {
-	files []diff.File
-	err   error
+	files   []diff.File
+	err     error
+	threads []forge.Thread
 }
 
 func (fakeProvider) Account() config.Account { return config.Account{Name: "work"} }
@@ -31,6 +33,9 @@ func (fakeProvider) GetChecks(context.Context, forge.ChangeRef, string) ([]forge
 }
 func (f fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
 	return f.files, f.err
+}
+func (f fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
+	return f.threads, nil
 }
 
 func file(path string, status diff.Status, patch string) diff.File {
@@ -61,15 +66,30 @@ func key(k string) tea.KeyPressMsg {
 
 func load(t *testing.T, files []diff.File, err error, w, h int) Model {
 	t.Helper()
+	return loadWithThreads(t, files, err, nil, w, h)
+}
+
+func loadWithThreads(t *testing.T, files []diff.File, err error, threads []forge.Thread, w, h int) Model {
+	t.Helper()
 	m := New(Options{
 		Summary:  forge.ChangeSummary{Ref: forge.ChangeRef{Repo: "o/r", Number: 7}, Title: "Add thing"},
-		Provider: fakeProvider{files, err},
+		Provider: fakeProvider{files, err, threads},
 		Collapse: config.DefaultCollapse,
 		Width:    w, Height: h,
+		Dark: true,
+		Now:  func() time.Time { return t0 },
 	})
-	m, _ = m.Update(m.Init()())
+	batch, ok := m.Init()().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("Init should batch diff and thread loads")
+	}
+	for _, c := range batch {
+		m, _ = m.Update(c())
+	}
 	return m
 }
+
+var t0 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 func press(m Model, keys ...string) Model {
 	for _, k := range keys {
@@ -207,5 +227,108 @@ func TestErrorsAndEmpty(t *testing.T) {
 	_, cmd := m.Update(key("q"))
 	if _, ok := cmd().(BackMsg); !ok {
 		t.Error("q should go back")
+	}
+}
+
+func sampleThreads() []forge.Thread {
+	c := func(who, body string, ago time.Duration) forge.Comment {
+		return forge.Comment{Author: who, Body: body, CreatedAt: t0.Add(-ago)}
+	}
+	return []forge.Thread{
+		// On the added line "\tnew()" (new line 11) of auth.go.
+		{ID: "1", Path: "internal/cli/auth.go", Side: forge.SideNew, Line: 11, Comments: []forge.Comment{
+			c("bob", "Should this handle errors?", 2*time.Hour), c("alice", "Good catch, fixed.", time.Hour)}},
+		// On the removed line "\told()" (old line 11).
+		{ID: "2", Path: "internal/cli/auth.go", Side: forge.SideOld, Line: 11, Resolved: true, Comments: []forge.Comment{
+			c("carol", "Why remove this?", 48*time.Hour)}},
+		// Outdated: line no longer in the diff.
+		{ID: "3", Path: "internal/cli/auth.go", Side: forge.SideNew, Line: 0, Comments: []forge.Comment{
+			c("dave", "Old comment", 72*time.Hour)}},
+		// On a collapsed file.
+		{ID: "4", Path: "README.md", Side: forge.SideNew, Line: 1, Comments: []forge.Comment{
+			c("erin", "Typo here", time.Hour)}},
+	}
+}
+
+func TestThreadsRenderAtTheirLines(t *testing.T) {
+	m := loadWithThreads(t, sampleFiles(), nil, sampleThreads(), 140, 80)
+	out := plain(m)
+	for _, want := range []string{
+		"💬 @bob · 2h ago", "Should this handle errors?", "↳ @alice · 1h ago", "Good catch, fixed.",
+		"💬 @carol · 2d ago · resolved · 1 comment · enter to expand", // resolved threads start folded
+		"💬 @dave · 3d ago · outdated",
+		"▸ README.md  +1 −1  💬 1  [collapsed]", // badge on collapsed file
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q", want)
+		}
+	}
+	if strings.Contains(out, "Why remove this?") {
+		t.Error("resolved thread body should be folded")
+	}
+	// Thread 1 follows its line; outdated thread sits right under the header.
+	if strings.Index(out, "+    new()") >= strings.Index(out, "💬 @bob") {
+		t.Error("thread should render after its line")
+	}
+	header, dave, hunk := strings.Index(out, "▾ internal/cli/auth.go"), strings.Index(out, "💬 @dave"), strings.Index(out, "@@ -10,3")
+	if header >= dave || dave >= hunk {
+		t.Error("outdated thread should sit between the file header and the first hunk")
+	}
+}
+
+func TestThreadNavigationAndToggle(t *testing.T) {
+	m := loadWithThreads(t, sampleFiles(), nil, sampleThreads(), 140, 80)
+	m = press(m, "n")
+	if r := m.rows[m.cursor]; r.kind != rowThread || m.threads[r.thread].ID != "3" {
+		t.Fatalf("first n should reach the outdated thread, got %+v", r)
+	}
+	m = press(m, "n")
+	if m.threads[m.rows[m.cursor].thread].ID != "2" {
+		t.Errorf("second n at thread %s", m.threads[m.rows[m.cursor].thread].ID)
+	}
+	m = press(m, "enter")
+	if !strings.Contains(plain(m), "Why remove this?") {
+		t.Error("enter on a thread should expand it")
+	}
+	m = press(m, "n")
+	if m.threads[m.rows[m.cursor].thread].ID != "1" {
+		t.Errorf("third n at thread %s", m.threads[m.rows[m.cursor].thread].ID)
+	}
+	m = press(m, "N")
+	if m.threads[m.rows[m.cursor].thread].ID != "2" {
+		t.Errorf("N should go back, at %s", m.threads[m.rows[m.cursor].thread].ID)
+	}
+	// Remaining thread is in collapsed README.md: n expands it.
+	m = press(m, "n", "n")
+	r := m.rows[m.cursor]
+	if r.kind != rowThread || m.threads[r.thread].ID != "4" || m.collapsed[r.file] {
+		t.Errorf("n should expand the collapsed file and land on its thread, got %+v", r)
+	}
+}
+
+func TestCodeIsHighlighted(t *testing.T) {
+	m := load(t, sampleFiles(), nil, 140, 40)
+	raw := m.View()
+	// "func" in a Go hunk header isn't highlighted, but code lines are: the
+	// added line must carry more than the plain green marker.
+	for _, l := range strings.Split(raw, "\n") {
+		if strings.Contains(ansi.Strip(l), "+    new()") {
+			if strings.Count(l, "\x1b[") < 3 {
+				t.Errorf("added Go line not highlighted: %q", l)
+			}
+			return
+		}
+	}
+	t.Error("added line not found")
+}
+
+func TestWrap(t *testing.T) {
+	got := wrap("one two three four\n\nfive", 9)
+	want := []string{"one two", "three", "four", "", "five"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("wrap = %q", got)
+	}
+	if long := wrap("abcdefghijkl", 5); len(long) != 3 || long[0] != "abcde" {
+		t.Errorf("hard break = %q", long)
 	}
 }

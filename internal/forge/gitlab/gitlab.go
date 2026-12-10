@@ -326,3 +326,50 @@ func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.Fil
 	}
 	return out, nil
 }
+
+// ListThreads implements forge.Provider using MR discussions that are
+// attached to diff lines.
+func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forge.Thread, error) {
+	opts := &gl.ListMergeRequestDiscussionsOptions{ListOptions: gl.ListOptions{PerPage: 100, Page: 1}}
+	var out []forge.Thread
+	for {
+		ds, resp, err := p.client.Discussions.ListMergeRequestDiscussions(ref.Repo, ref.Number, opts, gl.WithContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("list discussions for %s: %w", ref, err)
+		}
+		for _, d := range ds {
+			if t, ok := gitlabThread(d); ok {
+				out = append(out, t)
+			}
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	forge.SortThreads(out)
+	return out, nil
+}
+
+func gitlabThread(d *gl.Discussion) (forge.Thread, bool) {
+	if d == nil || len(d.Notes) == 0 || d.Notes[0].Position == nil || d.Notes[0].System {
+		return forge.Thread{}, false
+	}
+	first := d.Notes[0]
+	pos := first.Position
+	t := forge.Thread{ID: d.ID, Path: pos.NewPath, Side: forge.SideNew, Line: int(pos.NewLine), Resolved: first.Resolved}
+	if pos.NewLine == 0 {
+		t.Path, t.Side, t.Line = pos.OldPath, forge.SideOld, int(pos.OldLine)
+	}
+	for _, n := range d.Notes {
+		if n.System {
+			continue
+		}
+		c := forge.Comment{ID: strconv.FormatInt(n.ID, 10), Author: n.Author.Username, Body: n.Body}
+		if n.CreatedAt != nil {
+			c.CreatedAt = *n.CreatedAt
+		}
+		t.Comments = append(t.Comments, c)
+	}
+	return t, len(t.Comments) > 0
+}

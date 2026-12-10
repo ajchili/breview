@@ -143,3 +143,6 @@ func TestCacheRoundTrip(t *testing.T) {
 func (f fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
 	return nil, f.err
 }
+func (f fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
+	return nil, f.err
+}

@@ -158,3 +158,35 @@ func TestGetDiff(t *testing.T) {
 		t.Errorf("files = %+v", files)
 	}
 }
+
+func TestListThreads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v4/projects/g%2Fp/merge_requests/3/discussions" {
+			t.Errorf("path = %s", r.URL.EscapedPath())
+		}
+		fmt.Fprint(w, `[
+			{"id":"d1","notes":[
+				{"id":1,"type":"DiffNote","body":"root","author":{"username":"bob"},"resolvable":true,"resolved":true,
+				 "position":{"new_path":"a.go","old_path":"a.go","new_line":12}},
+				{"id":2,"type":"DiffNote","body":"reply","author":{"username":"alice"}}]},
+			{"id":"d2","notes":[{"id":3,"type":"DiffNote","body":"removed line","author":{"username":"carol"},
+				 "position":{"new_path":"a.go","old_path":"a.go","old_line":5}}]},
+			{"id":"d3","notes":[{"id":4,"body":"general comment","author":{"username":"dave"}}]},
+			{"id":"d4","notes":[{"id":5,"system":true,"body":"changed the description"}]}]`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitLab, Host: "gl", APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	ts, err := p.ListThreads(context.Background(), forge.ChangeRef{Repo: "g/p", Number: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ts) != 2 {
+		t.Fatalf("only diff discussions should be returned: %+v", ts)
+	}
+	if ts[0].Side != forge.SideOld || ts[0].Line != 5 {
+		t.Errorf("[0] = %+v", ts[0])
+	}
+	if ts[1].Line != 12 || !ts[1].Resolved || len(ts[1].Comments) != 2 {
+		t.Errorf("[1] = %+v", ts[1])
+	}
+}

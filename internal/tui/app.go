@@ -112,6 +112,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			OpenURL:  m.opts.Inbox.OpenURL,
 			Width:    m.width,
 			Height:   m.height,
+			Dark:     m.dark,
+			Now:      m.opts.Inbox.Now,
 		})
 		m.diff = &d
 		return m, d.Init()

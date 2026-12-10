@@ -57,6 +57,8 @@ type Provider interface {
 	GetChecks(ctx context.Context, ref ChangeRef, headSHA string) ([]Check, error)
 	// GetDiff returns the change's files with their hunks.
 	GetDiff(ctx context.Context, ref ChangeRef) ([]diff.File, error)
+	// ListThreads returns inline (diff) discussion threads.
+	ListThreads(ctx context.Context, ref ChangeRef) ([]Thread, error)
 }
 
 // MaxInboxItems caps how many changes one account contributes to the inbox.
@@ -80,4 +82,5 @@ func (f failed) GetChange(context.Context, ChangeRef) (*Change, error) { return 
 func (f failed) GetChecks(context.Context, ChangeRef, string) ([]Check, error) {
 	return nil, f.err
 }
-func (f failed) GetDiff(context.Context, ChangeRef) ([]diff.File, error) { return nil, f.err }
+func (f failed) GetDiff(context.Context, ChangeRef) ([]diff.File, error)  { return nil, f.err }
+func (f failed) ListThreads(context.Context, ChangeRef) ([]Thread, error) { return nil, f.err }

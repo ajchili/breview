@@ -230,3 +230,6 @@ func TestChecksAllPassingShowsSummaryOnly(t *testing.T) {
 		t.Errorf("view:\n%s", out)
 	}
 }
+func (f *fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
+	return nil, nil
+}
