@@ -13,6 +13,7 @@ import (
 	"github.com/ajchili/breview/internal/forge/gitea"
 	"github.com/ajchili/breview/internal/forge/github"
 	"github.com/ajchili/breview/internal/forge/gitlab"
+	"github.com/ajchili/breview/internal/httpx"
 )
 
 // New returns the provider for acct.
@@ -34,12 +35,12 @@ func New(acct config.Account, token string, httpClient *http.Client) (forge.Prov
 func ForAccounts(accts []config.Account, tokens auth.Resolver, httpClient *http.Client) []forge.Provider {
 	out := make([]forge.Provider, 0, len(accts))
 	for _, a := range accts {
-		token, _, err := tokens.Token(a)
+		token, src, err := tokens.Token(a)
 		if err != nil {
 			out = append(out, forge.Failed(a, err))
 			continue
 		}
-		p, err := New(a, token, httpClient)
+		p, err := New(a, token, httpx.Client(httpClient, a.Name, AuthHint(a, src)))
 		if err != nil {
 			out = append(out, forge.Failed(a, err))
 			continue
@@ -47,4 +48,24 @@ func ForAccounts(accts []config.Account, tokens auth.Resolver, httpClient *http.
 		out = append(out, p)
 	}
 	return out
+}
+
+// AuthHint tells the user how to replace a rejected token, based on where
+// the account's token came from.
+func AuthHint(a config.Account, src auth.Source) string {
+	switch src {
+	case auth.SourceEnv:
+		return "Update " + auth.EnvVar(a.Name) + "."
+	case auth.SourceGH:
+		host := a.Host
+		if host == "" {
+			host = "github.com"
+		}
+		return "Run `gh auth refresh --hostname " + host + "` (or `gh auth login`)."
+	case auth.SourceCommand:
+		return "Check the account's token_command (`breview auth list`)."
+	case auth.SourceKeyring:
+		return "Store a new token with `breview auth add " + a.Name + "`."
+	}
+	return ""
 }
