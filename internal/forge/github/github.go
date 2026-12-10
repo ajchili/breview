@@ -296,8 +296,7 @@ func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.Fil
 }
 
 // ListThreads implements forge.Provider using PR review comments, grouped by
-// their reply root. Resolution state is only available through GraphQL, so
-// GitHub threads are reported unresolved for now.
+// their reply root, with resolution state from GraphQL.
 func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forge.Thread, error) {
 	owner, name := splitRepo(ref.Repo)
 	var all []*gh.PullRequestComment
@@ -336,9 +335,14 @@ func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forg
 		byID[c.GetID()] = t
 		order = append(order, c.GetID())
 	}
+	// Resolution state is GraphQL-only. If that call fails (e.g. a token
+	// without GraphQL access), threads are still shown, just unresolved.
+	resolved, _ := p.resolvedRoots(ctx, ref)
 	out := make([]forge.Thread, 0, len(order))
 	for _, id := range order {
-		out = append(out, *byID[id])
+		t := *byID[id]
+		t.Resolved = resolved[id]
+		out = append(out, t)
 	}
 	forge.SortThreads(out)
 	return out, nil

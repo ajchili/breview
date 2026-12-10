@@ -23,7 +23,7 @@ A terminal UI for reviewing pull/merge requests across **GitHub**, **GitLab**, a
 - **TUI:** Bubble Tea (app framework), Bubbles (lists, viewports, text areas), Lip Gloss (styling), Glamour (rendering PR descriptions as markdown)
 - **Syntax highlighting:** Chroma
 - **Forge SDKs:**
-  - `github.com/google/go-github` (REST), plus `githubv4` if GraphQL turns out to be useful
+  - `github.com/google/go-github` (REST), plus raw GraphQL calls through its client for viewed files and thread resolution
   - `gitlab.com/gitlab-org/api/client-go`
   - `code.gitea.io/sdk/gitea`
 - **Keyring:** `github.com/zalando/go-keyring` (macOS Keychain, Windows Credential Manager, Linux Secret Service)
@@ -169,7 +169,7 @@ repos:
 
 Other generated files (vendored code, protobuf output) can use the same mechanism by adding patterns. No separate feature needed.
 
-**Marking files viewed:** `m` toggles a file. Viewed files are dimmed and collapsed in the file tree, and a progress count shows "7/12 viewed". On GitHub this syncs through GraphQL (`markFileAsViewed` / `unmarkFileAsViewed`). On GitLab and Gitea it's stored locally per PR alongside the drafts. If a viewed file changes in a new push, its viewed mark is cleared.
+**Marking files viewed:** `m` toggles a file. Viewed files are dimmed and collapsed in the file tree, and a progress count shows "7/12 viewed". On GitHub this syncs through GraphQL (`markFileAsViewed` / `unmarkFileAsViewed`). It's also stored locally for every forge (`$XDG_DATA_HOME/breview/viewed`); on GitHub, GitHub's state wins when the diff opens. If a viewed file changes in a new push, its viewed mark is cleared.
 
 ### Draft reviews (stage, then submit)
 
@@ -241,12 +241,11 @@ accounts:
 - [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`) · [ ] search (`/`)
 - [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
 - [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
-- [ ] Marking files viewed (GitHub sync, local storage elsewhere)
+- [x] Marking files viewed (GitHub sync, local storage elsewhere; viewed files collapse and the cursor opens on the first file left to review)
 - [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [x] `💬 N` badges, and `n`/`N` open collapsed files that have threads
 - Notes:
   - Open the diff with `d` or `enter` on the detail page.
   - Files the forge won't return a diff for (too large) show a note pointing to `o`. The local clone path will fix that.
-  - GitHub's REST API doesn't report whether a thread is resolved (only GraphQL does), so GitHub threads always show as unresolved for now.
   - Gitea threads are built by grouping review comments that share a path, side and line. Gitea's API has no explicit thread ID.
 
 **M4 — Draft reviews and submit**

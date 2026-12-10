@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
@@ -170,6 +172,13 @@ func TestGetDiff(t *testing.T) {
 
 func TestListThreads(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/graphql" {
+			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"reviewThreads":{
+				"nodes":[{"isResolved":true,"comments":{"nodes":[{"databaseId":3}]}},
+				         {"isResolved":false,"comments":{"nodes":[{"databaseId":1}]}}],
+				"pageInfo":{"hasNextPage":false}}}}}}`)
+			return
+		}
 		if r.URL.Path != "/api/v3/repos/o/r/pulls/7/comments" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
@@ -189,13 +198,76 @@ func TestListThreads(t *testing.T) {
 		t.Fatalf("threads = %+v", ts)
 	}
 	// Sorted by path then line.
-	if ts[0].Line != 4 || ts[0].Side != forge.SideOld {
+	if ts[0].Line != 4 || ts[0].Side != forge.SideOld || !ts[0].Resolved {
 		t.Errorf("[0] = %+v", ts[0])
 	}
-	if ts[1].Line != 10 || len(ts[1].Comments) != 2 || ts[1].Comments[1].Body != "reply" {
+	if ts[1].Line != 10 || ts[1].Resolved || len(ts[1].Comments) != 2 || ts[1].Comments[1].Body != "reply" {
 		t.Errorf("[1] = %+v", ts[1])
 	}
 	if ts[2].Path != "b.go" || !ts[2].Outdated() {
 		t.Errorf("[2] = %+v", ts[2])
+	}
+}
+
+func TestViewedSync(t *testing.T) {
+	var mutations []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case strings.HasPrefix(body.Query, "mutation"):
+			mutations = append(mutations, fmt.Sprintf("%s %v %v", strings.Fields(body.Query)[5], body.Variables["id"], body.Variables["path"]))
+			fmt.Fprint(w, `{"data":{}}`)
+		case body.Variables["after"] == nil:
+			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"id":"PR_1","files":{
+				"nodes":[{"path":"a.go","viewerViewedState":"VIEWED"},{"path":"b.go","viewerViewedState":"DISMISSED"}],
+				"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}}`)
+		default:
+			fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"id":"PR_1","files":{
+				"nodes":[{"path":"c.go","viewerViewedState":"VIEWED"}],
+				"pageInfo":{"hasNextPage":false}}}}}}`)
+		}
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	ref := forge.ChangeRef{Repo: "o/r", Number: 7}
+	var _ forge.ViewedSyncer = p
+
+	viewed, err := p.ViewedFiles(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !viewed["a.go"] || viewed["b.go"] || !viewed["c.go"] {
+		t.Errorf("viewed = %v", viewed)
+	}
+	if err := p.SetViewed(context.Background(), ref, "b.go", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetViewed(context.Background(), ref, "a.go", false); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"markFileAsViewed(input: PR_1 b.go", "unmarkFileAsViewed(input: PR_1 a.go"}
+	if fmt.Sprint(mutations) != fmt.Sprint(want) {
+		t.Errorf("mutations = %q", mutations)
+	}
+}
+
+func TestGraphQLErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"errors":[{"message":"Resource not accessible"}]}`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	_, err := p.ViewedFiles(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err == nil || !strings.Contains(err.Error(), "Resource not accessible") {
+		t.Errorf("err = %v", err)
 	}
 }

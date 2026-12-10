@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/state"
 	"github.com/ajchili/breview/internal/tui/detail"
 	"github.com/ajchili/breview/internal/tui/diffview"
 	"github.com/ajchili/breview/internal/tui/inbox"
@@ -19,6 +20,8 @@ type Options struct {
 	// CollapsePatterns returns the collapse globs for a repo
 	// ("<host>/<repo>"). Optional; nil collapses nothing.
 	CollapsePatterns func(repoKey string) []string
+	// Viewed stores files marked viewed. Optional.
+	Viewed *state.Viewed
 }
 
 // Model is the root model.
@@ -114,6 +117,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Height:   m.height,
 			Dark:     m.dark,
 			Now:      m.opts.Inbox.Now,
+			Viewed:   m.opts.Viewed,
 		})
 		m.diff = &d
 		return m, d.Init()

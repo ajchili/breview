@@ -114,7 +114,7 @@ func TestCollapseGroupOrderAndDefaults(t *testing.T) {
 	}
 	out := plain(m)
 	for _, s := range []string{
-		"7 files · 3 collapsed", "Collapsed (3)",
+		"0/4 viewed · 3 collapsed", "Collapsed (3)",
 		"▸ README.md  +1 −1  [collapsed]", "▸ go.sum",
 		"▾ internal/cli/auth.go  +2 −1", "@@ -10,3 +10,3 @@ func add() {",
 		"+    new()", "-    old()", // tabs expanded

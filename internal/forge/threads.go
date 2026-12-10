@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"context"
 	"slices"
 	"time"
 )
@@ -53,4 +54,12 @@ func SortThreads(ts []Thread) {
 		}
 		return 0
 	})
+}
+
+// ViewedSyncer is implemented by forges that track "viewed" files
+// server-side (GitHub). Others rely on breview's local state only.
+type ViewedSyncer interface {
+	// ViewedFiles returns path → viewed for the change's files.
+	ViewedFiles(ctx context.Context, ref ChangeRef) (map[string]bool, error)
+	SetViewed(ctx context.Context, ref ChangeRef, path string, viewed bool) error
 }

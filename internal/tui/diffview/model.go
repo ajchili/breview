@@ -21,6 +21,7 @@ import (
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/highlight"
+	"github.com/ajchili/breview/internal/state"
 )
 
 // BackMsg asks the parent to return to the detail view.
@@ -39,6 +40,9 @@ type Options struct {
 	Dark bool
 	// Now returns the current time (for comment ages). Optional.
 	Now func() time.Time
+	// Viewed stores files marked viewed. Optional; nil keeps marks in
+	// memory only.
+	Viewed *state.Viewed
 }
 
 type rowKind int
@@ -70,7 +74,10 @@ type Model struct {
 	order     []int  // display order: regular files, then the collapse group
 	inGroup   []bool // file matched a collapse pattern
 	collapsed []bool // file is currently collapsed
+	viewed    []bool // file is marked viewed
 	rows      []row
+
+	remoteViewed map[string]bool // the forge's viewed state, once loaded
 
 	threads     []forge.Thread
 	threadsErr  error
@@ -135,6 +142,7 @@ func (m Model) Init() tea.Cmd {
 			ts, err := p.ListThreads(context.Background(), ref)
 			return threadsMsg{seq, ts, err}
 		},
+		m.loadRemoteViewed(),
 	)
 }
 
@@ -164,6 +172,21 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.loading = false
 		m.err = msg.err
 		m.setFiles(msg.files)
+		m.applyRemoteViewed()
+	case remoteViewedMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.status = "Could not load viewed files: " + msg.err.Error()
+			return m, nil
+		}
+		m.remoteViewed = msg.viewed
+		m.applyRemoteViewed()
+	case viewedSyncedMsg:
+		if msg.err != nil {
+			m.status = "Could not sync viewed state of " + msg.path + ": " + msg.err.Error()
+		}
 	case openedMsg:
 		if msg.err != nil {
 			m.status = msg.err.Error()
@@ -188,10 +211,12 @@ func (m *Model) setFiles(files []diff.File) {
 		}
 	}
 	m.order = append(regular, group...) //nolint:gocritic // regular is local; reusing it is intended
+	m.loadLocalViewed()
 	m.cursor, m.offset = 0, 0
 	m.hlCache = map[[3]int]string{}
 	m.indexThreads()
 	m.rebuild()
+	m.skipReviewed()
 }
 
 // indexThreads maps threads to files by path (new path, or old path for
@@ -491,6 +516,9 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		m.jumpThread(-1)
 	case "t":
 		m.showTree = !m.showTree
+	case "m":
+		cmd := m.toggleViewed()
+		return m, cmd
 	case "o":
 		if m.opts.OpenURL != nil {
 			open, u := m.opts.OpenURL, m.opts.Summary.URL
@@ -640,7 +668,11 @@ func (m Model) View() string {
 	var b strings.Builder
 	total, collapsed := m.groupCount()
 	head := refStyle.Render(m.opts.Summary.Ref.String()) + " " + boldStyle.Render(m.opts.Summary.Title)
-	info := dimStyle.Render(fmt.Sprintf("%d files", len(m.files)))
+	info := ""
+	if len(m.files) > 0 {
+		v, n := m.progress()
+		info = dimStyle.Render(fmt.Sprintf("%d/%d viewed", v, n))
+	}
 	if total > 0 {
 		info += dimStyle.Render(fmt.Sprintf(" · %d collapsed", collapsed))
 	}
@@ -669,7 +701,7 @@ func (m Model) View() string {
 		b.WriteString("\n")
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · m viewed · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	if m.status != "" {
 		footer = m.status
 	}
@@ -746,13 +778,17 @@ func (m Model) renderTree(w, rows int) []string {
 			entries = append(entries, entry{dimStyle.Render(fmt.Sprintf("Collapsed (%d)", total)), -1})
 		}
 		f := m.files[fi]
+		mark, styledMark := " ", " "
+		if m.viewed[fi] {
+			mark, styledMark = "✓", addStyle.Render("✓")
+		}
 		name := leftTruncate(f.Path(), w-4)
-		text := " " + statusLetter(f.Status) + " " + name
+		text := styledMark + statusLetter(f.Status) + " " + name
 		if m.collapsed[fi] {
-			text = " " + statusLetter(f.Status) + " " + dimStyle.Render(name)
+			text = styledMark + statusLetter(f.Status) + " " + dimStyle.Render(name)
 		}
 		if fi == cur {
-			text = treeSelSty.Render(pad(" "+string(statusRune(f.Status))+" "+name, w))
+			text = treeSelSty.Render(pad(mark+string(statusRune(f.Status))+" "+name, w))
 		}
 		entries = append(entries, entry{text, fi})
 	}
@@ -801,7 +837,10 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		if n := len(m.fileThreads[r.file]); n > 0 {
 			tag += fmt.Sprintf("  💬 %d", n)
 		}
-		if m.collapsed[r.file] {
+		switch {
+		case m.viewed[r.file]:
+			tag += "  ✓ viewed"
+		case m.collapsed[r.file]:
 			tag += "  [collapsed]"
 		}
 		plain = fmt.Sprintf("%s %s  %s%s", arrow, name, counts, tag)

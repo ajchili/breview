@@ -21,6 +21,7 @@ import (
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/forge/providers"
 	"github.com/ajchili/breview/internal/inbox"
+	"github.com/ajchili/breview/internal/state"
 	"github.com/ajchili/breview/internal/tui"
 	tuiinbox "github.com/ajchili/breview/internal/tui/inbox"
 )
@@ -125,9 +126,14 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	for _, p := range provs {
 		byName[p.Account().Name] = p
 	}
+	viewed, err := state.NewViewed()
+	if err != nil {
+		viewed = nil // marks then last only for the session
+	}
 	return a.deps.RunTUI(tui.Options{
 		Providers:        byName,
 		CollapsePatterns: c.CollapsePatterns,
+		Viewed:           viewed,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
