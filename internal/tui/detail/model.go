@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/tui/style"
 )
 
 // BackMsg asks the parent to return to the inbox.
@@ -214,9 +215,9 @@ func (m *Model) rebuild() {
 
 	switch {
 	case c == nil && m.loading:
-		add(dimStyle.Render("Loading…"))
+		add(style.Dim("Loading…"))
 	case c == nil && m.changeErr != nil:
-		add(redStyle.Render("Could not load: "+m.changeErr.Error()), "", dimStyle.Render("r to retry · q to go back"))
+		add(redStyle.Render("Could not load: "+m.changeErr.Error()), "", style.Dim("r to retry · q to go back"))
 	case c != nil:
 		add(m.metaLines(c)...)
 		add("", sectionStyle.Render("Reviewers"))
@@ -259,7 +260,7 @@ func (m Model) metaLines(c *forge.Change) []string {
 		facts = append(facts, f)
 	}
 	if len(facts) > 0 {
-		meta = append(meta, dimStyle.Render(strings.Join(facts, " · ")))
+		meta = append(meta, style.Dim(strings.Join(facts, " · ")))
 	}
 	if len(c.Labels) > 0 {
 		meta = append(meta, "Labels: "+strings.Join(c.Labels, ", "))
@@ -283,7 +284,7 @@ func reviewIcon(s forge.ReviewState) (string, lipgloss.Style, string) {
 
 func (m Model) reviewerLines(c *forge.Change) []string {
 	if len(c.Reviewers) == 0 {
-		return []string{dimStyle.Render("  No reviewers")}
+		return []string{style.Dim("  No reviewers")}
 	}
 	me := m.opts.Provider.Account().Username
 	w := 0
@@ -292,7 +293,7 @@ func (m Model) reviewerLines(c *forge.Change) []string {
 	}
 	var out []string
 	for _, r := range c.Reviewers {
-		icon, style, label := reviewIcon(r.State)
+		icon, iconSty, label := reviewIcon(r.State)
 		name := "@" + r.Name
 		if r.Team {
 			name = "team:" + r.Name
@@ -300,7 +301,7 @@ func (m Model) reviewerLines(c *forge.Change) []string {
 		if r.Name == me && !r.Team {
 			label += " (you)"
 		}
-		out = append(out, fmt.Sprintf("  %s %s %s", style.Render(icon), fitW(name, min(w+5, 30)), dimStyle.Render(label)))
+		out = append(out, fmt.Sprintf("  %s %s %s", iconSty.Render(icon), fitW(name, min(w+5, 30)), style.Dim(label)))
 	}
 	return out
 }
@@ -341,7 +342,7 @@ func checkSummary(checks []forge.Check) string {
 			parts = append(parts, p.style.Render(fmt.Sprintf("%d %s", n[p.s], p.label)))
 		}
 	}
-	return strings.Join(parts, dimStyle.Render(", "))
+	return strings.Join(parts, style.Dim(", "))
 }
 
 // checkOrder sorts failures first, then in-progress, then the rest.
@@ -362,11 +363,11 @@ func checkOrder(s forge.CheckStatus) int {
 func (m Model) checkLines() []string {
 	switch {
 	case m.checksBusy:
-		return []string{dimStyle.Render("  Loading…")}
+		return []string{style.Dim("  Loading…")}
 	case m.checksErr != nil:
 		return []string{redStyle.Render("  Could not load checks: " + m.checksErr.Error())}
 	case len(m.checks) == 0:
-		return []string{dimStyle.Render("  No checks reported")}
+		return []string{style.Dim("  No checks reported")}
 	}
 	out := []string{"  " + checkSummary(m.checks)}
 	// By default only failures are listed; c shows every check.
@@ -385,14 +386,14 @@ func (m Model) checkLines() []string {
 	}
 	nameW = min(nameW, 40)
 	for _, c := range checks {
-		icon, style := checkIcon(c.Status)
-		line := fmt.Sprintf("  %s %s", style.Render(icon), fitW(c.Name, nameW))
+		icon, iconSty := checkIcon(c.Status)
+		line := fmt.Sprintf("  %s %s", iconSty.Render(icon), fitW(c.Name, nameW))
 		desc := c.Description
 		if c.Optional && c.Status == forge.CheckFailure {
 			desc = strings.TrimSpace("allowed to fail · " + desc)
 		}
 		if desc != "" {
-			line += "  " + dimStyle.Render(ansi.Truncate(desc, max(10, m.width-nameW-8), "…"))
+			line += "  " + style.Dim(ansi.Truncate(desc, max(10, m.width-nameW-8), "…"))
 		}
 		out = append(out, line)
 	}
@@ -401,13 +402,13 @@ func (m Model) checkLines() []string {
 
 func (m Model) descriptionLines(body string) []string {
 	if strings.TrimSpace(body) == "" {
-		return []string{dimStyle.Render("  No description provided.")}
+		return []string{style.Dim("  No description provided.")}
 	}
-	style := "light"
+	glamourStyle := "light"
 	if m.dark {
-		style = "dark"
+		glamourStyle = "dark"
 	}
-	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle(style), glamour.WithWordWrap(max(20, m.width-4)))
+	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle(glamourStyle), glamour.WithWordWrap(max(20, m.width-4)))
 	if err == nil {
 		if out, err := r.Render(body); err == nil {
 			return []string{strings.Trim(out, "\n")}
@@ -450,7 +451,7 @@ func (m Model) View() string {
 		b.WriteString(ansi.Truncate(l, m.width, "") + "\n")
 	}
 	b.WriteString(strings.Repeat("\n", rows-len(body)))
-	b.WriteString(dimStyle.Render(footer))
+	b.WriteString(style.Dim(footer))
 	return b.String()
 }
 
@@ -458,7 +459,7 @@ func (m Model) stateBadge() string {
 	c := m.change
 	switch {
 	case m.loading && c == nil:
-		return dimStyle.Render("loading…")
+		return style.Dim("loading…")
 	case c == nil:
 		return ""
 	case c.State == forge.StateMerged:

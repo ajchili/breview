@@ -14,6 +14,7 @@ import (
 
 	"github.com/ajchili/breview/internal/forge"
 	data "github.com/ajchili/breview/internal/inbox"
+	"github.com/ajchili/breview/internal/tui/style"
 )
 
 // Options configures the inbox model.
@@ -215,15 +216,15 @@ func (m Model) footerLines() []string {
 		lines = append(lines, errStyle.Render("✗ "+ansi.Truncate(e, max(m.width-2, 10), "…")))
 	}
 	if m.status != "" && len(errs) == 0 {
-		lines = append(lines, dimStyle.Render(m.status))
+		lines = append(lines, style.Dim(m.status))
 	}
 	if m.showHelp {
 		lines = append(lines,
-			dimStyle.Render("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
-			dimStyle.Render("enter open · o open in browser · r refresh · s cycle sort · q quit"),
+			style.Dim("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
+			style.Dim("enter open · o open in browser · r refresh · s cycle sort · q quit"),
 		)
 	} else {
-		lines = append(lines, dimStyle.Render("enter open · r refresh · s sort · ? help · q quit"))
+		lines = append(lines, style.Dim("enter open · r refresh · s sort · ? help · q quit"))
 	}
 	return lines
 }
@@ -235,7 +236,6 @@ func (m Model) visibleRows() int {
 
 var (
 	titleStyle    = lipgloss.NewStyle().Bold(true)
-	dimStyle      = lipgloss.NewStyle().Faint(true)
 	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	selectedStyle = lipgloss.NewStyle().Reverse(true)
 	refStyle      = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
@@ -256,14 +256,14 @@ func (m Model) View() tea.View {
 	default:
 		right = "updated " + age(m.opts.Now().Sub(fetched)) + " ago"
 	}
-	right = dimStyle.Render(right + " · sort: " + m.sort.String())
+	right = style.Dim(right + " · sort: " + m.sort.String())
 	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
 	b.WriteString(left + strings.Repeat(" ", gap) + right + "\n\n")
 
 	rows := m.visibleRows()
 	switch {
 	case len(m.items) == 0 && m.refreshing:
-		b.WriteString(dimStyle.Render("Loading review requests…") + "\n")
+		b.WriteString(style.Dim("Loading review requests…") + "\n")
 		rows--
 	case len(m.items) == 0:
 		b.WriteString("Nothing is waiting for your review.\n")
@@ -316,10 +316,10 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 		}
 		cells[0] = refStyle.Render(cells[0])
 		if it.Draft {
-			cells[1] = dimStyle.Render(cells[1])
+			cells[1] = style.Dim(cells[1])
 		}
-		cells[2] = dimStyle.Render(cells[2])
-		cells[3] = dimStyle.Render(cells[3])
+		cells[2] = style.Dim(cells[2])
+		cells[3] = style.Dim(cells[3])
 		cells[4] = accountStyle.Render(cells[4])
 		out = append(out, "  "+strings.Join(cells, " "))
 	}

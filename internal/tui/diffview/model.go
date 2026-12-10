@@ -23,6 +23,7 @@ import (
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/highlight"
 	"github.com/ajchili/breview/internal/state"
+	"github.com/ajchili/breview/internal/tui/style"
 )
 
 // BackMsg asks the parent to return to the detail view.
@@ -655,7 +656,6 @@ func (m Model) groupCount() (total, collapsed int) {
 
 var (
 	boldStyle   = lipgloss.NewStyle().Bold(true)
-	dimStyle    = lipgloss.NewStyle().Faint(true)
 	refStyle    = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
 	addStyle    = lipgloss.NewStyle().Foreground(lipgloss.Green)
 	delStyle    = lipgloss.NewStyle().Foreground(lipgloss.Red)
@@ -675,10 +675,10 @@ func (m Model) View() string {
 	info := ""
 	if len(m.files) > 0 {
 		v, n := m.progress()
-		info = dimStyle.Render(fmt.Sprintf("%d/%d viewed", v, n))
+		info = style.Dim(fmt.Sprintf("%d/%d viewed", v, n))
 	}
 	if total > 0 {
-		info += dimStyle.Render(fmt.Sprintf(" · %d collapsed", collapsed))
+		info += style.Dim(fmt.Sprintf(" · %d collapsed", collapsed))
 	}
 	avail := max(10, m.width-lipgloss.Width(info)-1)
 	if lipgloss.Width(head) > avail {
@@ -690,11 +690,11 @@ func (m Model) View() string {
 	var body []string
 	switch {
 	case m.loading:
-		body = []string{dimStyle.Render("Loading diff…")}
+		body = []string{style.Dim("Loading diff…")}
 	case m.err != nil:
-		body = []string{errStyle.Render("Could not load diff: " + m.err.Error()), "", dimStyle.Render("q to go back · o to open in browser")}
+		body = []string{errStyle.Render("Could not load diff: " + m.err.Error()), "", style.Dim("q to go back · o to open in browser")}
 	case len(m.files) == 0:
-		body = []string{dimStyle.Render("No file changes.")}
+		body = []string{style.Dim("No file changes.")}
 	default:
 		body = m.renderPanes(rows)
 	}
@@ -709,7 +709,7 @@ func (m Model) View() string {
 	if m.status != "" {
 		footer = m.status
 	}
-	b.WriteString(dimStyle.Render(ansi.Truncate(footer, m.width, "…")))
+	b.WriteString(style.Dim(ansi.Truncate(footer, m.width, "…")))
 	return b.String()
 }
 
@@ -743,7 +743,7 @@ func (m Model) renderPanes(rows int) []string {
 	}
 	tree := m.renderTree(tw, rows)
 	out := make([]string, rows)
-	sep := dimStyle.Render("│")
+	sep := style.Dim("│")
 	for i := range rows {
 		var l, r string
 		if i < len(tree) {
@@ -766,7 +766,7 @@ func statusLetter(s diff.Status) string {
 	case diff.Renamed:
 		return refStyle.Render("R")
 	}
-	return dimStyle.Render("M")
+	return style.Dim("M")
 }
 
 func (m Model) renderTree(w, rows int) []string {
@@ -779,7 +779,7 @@ func (m Model) renderTree(w, rows int) []string {
 	total, _ := m.groupCount()
 	for n, fi := range m.order {
 		if total > 0 && n == len(m.order)-total {
-			entries = append(entries, entry{dimStyle.Render(fmt.Sprintf("Collapsed (%d)", total)), -1})
+			entries = append(entries, entry{style.Dim(fmt.Sprintf("Collapsed (%d)", total)), -1})
 		}
 		f := m.files[fi]
 		mark, styledMark := " ", " "
@@ -789,7 +789,7 @@ func (m Model) renderTree(w, rows int) []string {
 		name := leftTruncate(f.Path(), w-4)
 		text := styledMark + statusLetter(f.Status) + " " + name
 		if m.collapsed[fi] {
-			text = styledMark + statusLetter(f.Status) + " " + dimStyle.Render(name)
+			text = styledMark + statusLetter(f.Status) + " " + style.Dim(name)
 		}
 		if fi == cur {
 			text = treeSelSty.Render(pad(mark+string(statusRune(f.Status))+" "+name, w))
@@ -849,16 +849,16 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		}
 		plain = fmt.Sprintf("%s %s  %s%s", arrow, name, counts, tag)
 		if m.collapsed[r.file] {
-			styled = dimStyle.Render(plain)
+			styled = style.Dim(plain)
 		} else {
 			styled = fileStyle.Render(arrow+" "+name) + "  " + addStyle.Render(fmt.Sprintf("+%d", f.Additions)) + " " + delStyle.Render(fmt.Sprintf("−%d", f.Deletions)) + threadStyle.Render(tag)
 		}
 	case rowHunk:
 		plain = r.text
-		styled = hunkStyle.Render(ansi.Truncate(plain, w, "…"))
+		styled = style.Faint(hunkStyle, ansi.Truncate(plain, w, "…"))
 	case rowNote:
 		plain = "  " + r.text
-		styled = dimStyle.Render(plain)
+		styled = style.Dim(plain)
 	case rowLine:
 		l := r.line
 		oldN, newN, mark := "", "", " "
@@ -893,7 +893,7 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		if bg := m.lineBG(l.Kind); bg != nil {
 			markStyle = markStyle.Background(bg)
 		}
-		styled = dimStyle.Render(gutter) + markStyle.Render(mark) + code
+		styled = style.Dim(gutter) + markStyle.Render(mark) + code
 		// Extend the add/remove background to the pane edge.
 		if bg := m.lineBG(l.Kind); bg != nil {
 			if fill := w - ansi.StringWidth(plain); fill > 0 {
@@ -908,7 +908,7 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 			text = boldStyle.Render(text)
 		}
 		if m.threads[r.thread].Resolved {
-			bar, text = dimStyle.Render("┃ "), dimStyle.Render(r.text)
+			bar, text = style.Dim("┃ "), style.Dim(r.text)
 		}
 		styled = strings.Repeat(" ", threadIndent) + bar + text
 	}
