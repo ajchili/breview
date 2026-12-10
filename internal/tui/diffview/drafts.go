@@ -92,11 +92,18 @@ func (m Model) linePosition(r row) (*forge.Position, bool) {
 	default:
 		return nil, false
 	}
-	path := m.files[r.file].Path()
-	if l.Kind == diff.Del {
-		return &forge.Position{Path: path, Side: forge.SideOld, Line: l.Old}, true
+	f := m.files[r.file]
+	path, oldPath := f.Path(), f.OldPath
+	if oldPath == "" {
+		oldPath = path
 	}
-	return &forge.Position{Path: path, Side: forge.SideNew, Line: l.New}, true
+	switch l.Kind {
+	case diff.Del:
+		return &forge.Position{Path: path, OldPath: oldPath, Side: forge.SideOld, Line: l.Old}, true
+	case diff.Context:
+		return &forge.Position{Path: path, OldPath: oldPath, Side: forge.SideNew, Line: l.New, OldLine: l.Old}, true
+	}
+	return &forge.Position{Path: path, OldPath: oldPath, Side: forge.SideNew, Line: l.New}, true
 }
 
 func newComposer(title, body string, width int) *composer {
@@ -324,4 +331,30 @@ func (m Model) renderComposer() []string {
 	lines = append(lines, strings.Split(c.ta.View(), "\n")...)
 	lines = append(lines, hint)
 	return lines
+}
+
+// orphanDrafts are drafts with nowhere to be drawn: replies to threads
+// that aren't shown (or didn't load) and comments on files not in the
+// diff. They're listed at the top so they can still be edited or deleted.
+func (m Model) orphanDrafts() []int {
+	paths := map[string]bool{}
+	for _, f := range m.files {
+		paths[f.NewPath], paths[f.OldPath] = true, true
+	}
+	shown := map[string]bool{}
+	for fi := range m.files {
+		for _, ti := range m.fileThreads[fi] {
+			shown[m.threads[ti].ID] = true
+		}
+	}
+	var out []int
+	for i, d := range m.review.Drafts {
+		switch {
+		case d.Kind == forge.DraftReply && !shown[d.ThreadID]:
+			out = append(out, i)
+		case d.Kind == forge.DraftInline && (d.Position == nil || !paths[d.Position.Path]):
+			out = append(out, i)
+		}
+	}
+	return out
 }

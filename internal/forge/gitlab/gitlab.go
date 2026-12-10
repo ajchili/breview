@@ -394,3 +394,99 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		Token:    p.token,
 	}, nil
 }
+
+// SubmitReview implements forge.ReviewSubmitter with GitLab's draft
+// notes: every draft (and the summary) becomes a draft note, then one
+// bulk publish posts them with the reviewer state; approval is a separate
+// call. If creating a draft note fails, the ones already created are
+// deleted so nothing half-finished is left on the server.
+//
+// bulk_publish publishes all of the user's draft notes on the MR,
+// including any started in the web UI.
+func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub forge.ReviewSubmission) (forge.SubmitResult, error) {
+	var created []int64
+	cleanup := func() {
+		for _, id := range created {
+			_, _ = p.client.DraftNotes.DeleteDraftNote(ref.Repo, ref.Number, id, gl.WithContext(ctx))
+		}
+	}
+	create := func(opt *gl.CreateDraftNoteOptions) error {
+		n, _, err := p.client.DraftNotes.CreateDraftNote(ref.Repo, ref.Number, opt, gl.WithContext(ctx))
+		if err == nil {
+			created = append(created, n.ID)
+		}
+		return err
+	}
+	for _, d := range sub.Drafts {
+		opt := &gl.CreateDraftNoteOptions{Note: gl.Ptr(d.Body)}
+		switch {
+		case d.Kind == forge.DraftReply:
+			opt.InReplyToDiscussionID = gl.Ptr(d.ThreadID)
+		case d.Position != nil:
+			pos := d.Position
+			oldPath := pos.OldPath
+			if oldPath == "" {
+				oldPath = pos.Path
+			}
+			po := &gl.PositionOptions{
+				PositionType: gl.Ptr("text"),
+				BaseSHA:      gl.Ptr(sub.BaseSHA), StartSHA: gl.Ptr(sub.StartSHA), HeadSHA: gl.Ptr(sub.HeadSHA),
+				NewPath: gl.Ptr(pos.Path), OldPath: gl.Ptr(oldPath),
+			}
+			if pos.Side == forge.SideOld {
+				po.OldLine = gl.Ptr(int64(pos.Line))
+			} else {
+				po.NewLine = gl.Ptr(int64(pos.Line))
+				if pos.OldLine > 0 {
+					po.OldLine = gl.Ptr(int64(pos.OldLine))
+				}
+			}
+			opt.Note = gl.Ptr(pos.RangeNote(d.Body))
+			opt.Position = po
+		}
+		if err := create(opt); err != nil {
+			cleanup()
+			return forge.SubmitResult{}, fmt.Errorf("draft comment: %w", err)
+		}
+	}
+	if strings.TrimSpace(sub.Body) != "" {
+		if err := create(&gl.CreateDraftNoteOptions{Note: gl.Ptr(sub.Body)}); err != nil {
+			cleanup()
+			return forge.SubmitResult{}, fmt.Errorf("review summary: %w", err)
+		}
+	}
+
+	in := map[string]string{}
+	switch sub.Verdict {
+	case forge.VerdictRequestChanges:
+		in["reviewer_state"] = "requested_changes"
+	case forge.VerdictComment:
+		in["reviewer_state"] = "reviewed"
+	case forge.VerdictApprove:
+	default:
+		cleanup()
+		return forge.SubmitResult{}, fmt.Errorf("unknown verdict %q", sub.Verdict)
+	}
+	if len(created) > 0 || len(in) > 0 {
+		path := fmt.Sprintf("projects/%s/merge_requests/%d/draft_notes/bulk_publish", gl.PathEscape(ref.Repo), ref.Number)
+		req, err := p.client.NewRequest(http.MethodPost, path, in, []gl.RequestOptionFunc{gl.WithContext(ctx)})
+		if err == nil {
+			_, err = p.client.Do(req, nil)
+		}
+		if err != nil {
+			cleanup()
+			return forge.SubmitResult{}, fmt.Errorf("publish review: %w", err)
+		}
+	}
+	res := forge.SubmitResult{Failed: map[string]string{}}
+	if sub.Verdict == forge.VerdictApprove {
+		opt := &gl.ApproveMergeRequestOptions{}
+		if sub.HeadSHA != "" {
+			opt.SHA = gl.Ptr(sub.HeadSHA)
+		}
+		if _, _, err := p.client.MergeRequestApprovals.ApproveMergeRequest(ref.Repo, ref.Number, opt, gl.WithContext(ctx)); err != nil {
+			res.VerdictError = "approve: " + err.Error()
+		}
+	}
+	return res, nil
+}

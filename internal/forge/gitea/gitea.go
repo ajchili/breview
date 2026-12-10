@@ -6,6 +6,7 @@
 package gitea
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -442,4 +443,89 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		Username: user,
 		Token:    p.token,
 	}, nil
+}
+
+// send makes a JSON request; out may be nil.
+func (p *Provider) send(ctx context.Context, method, path string, in, out any) error {
+	data, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.acct.APIBaseURL()+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "token "+p.token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("%s %s: HTTP %d: %s", method, req.URL.Path, resp.StatusCode, bytes.TrimSpace(body))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+type newReviewComment struct {
+	Path        string `json:"path"`
+	Body        string `json:"body"`
+	NewPosition int    `json:"new_position,omitempty"`
+	OldPosition int    `json:"old_position,omitempty"`
+}
+
+// SubmitReview implements forge.ReviewSubmitter: one review with the
+// inline comments and verdict, then replies one by one. Gitea anchors a
+// comment to a single line, so a range goes on its last line with a
+// "Lines X–Y" note.
+func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub forge.ReviewSubmission) (forge.SubmitResult, error) {
+	var comments []newReviewComment
+	var replies []forge.Draft
+	for _, d := range sub.Drafts {
+		switch {
+		case d.Kind == forge.DraftReply:
+			replies = append(replies, d)
+		case d.Position != nil:
+			pos := d.Position
+			c := newReviewComment{Path: pos.Path, Body: pos.RangeNote(d.Body)}
+			if pos.Side == forge.SideOld {
+				c.OldPosition = pos.Line
+			} else {
+				c.NewPosition = pos.Line
+			}
+			comments = append(comments, c)
+		}
+	}
+	event := map[forge.Verdict]string{
+		forge.VerdictComment:        "COMMENT",
+		forge.VerdictApprove:        "APPROVED",
+		forge.VerdictRequestChanges: "REQUEST_CHANGES",
+	}[sub.Verdict]
+	if event == "" {
+		return forge.SubmitResult{}, fmt.Errorf("unknown verdict %q", sub.Verdict)
+	}
+	base := fmt.Sprintf("%s/pulls/%d", repoPath(ref), ref.Number)
+	if len(comments) > 0 || strings.TrimSpace(sub.Body) != "" || sub.Verdict != forge.VerdictComment {
+		in := map[string]any{"body": sub.Body, "event": event, "comments": comments}
+		if sub.HeadSHA != "" {
+			in["commit_id"] = sub.HeadSHA
+		}
+		if err := p.send(ctx, http.MethodPost, base+"/reviews", in, nil); err != nil {
+			return forge.SubmitResult{}, fmt.Errorf("submit review: %w", err)
+		}
+	}
+	res := forge.SubmitResult{Failed: map[string]string{}}
+	for _, d := range replies {
+		path := fmt.Sprintf("%s/comments/%s/replies", base, url.PathEscape(d.ThreadID))
+		if err := p.send(ctx, http.MethodPost, path, map[string]string{"body": d.Body}, nil); err != nil {
+			res.Failed[d.ID] = err.Error()
+		}
+	}
+	return res, nil
 }

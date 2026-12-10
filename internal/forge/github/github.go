@@ -365,3 +365,62 @@ func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.
 		Token:    p.token,
 	}, nil
 }
+
+// SubmitReview implements forge.ReviewSubmitter: one review with the
+// inline comments and verdict, then replies (which GitHub doesn't accept
+// inside a review) one by one.
+func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub forge.ReviewSubmission) (forge.SubmitResult, error) {
+	owner, name := splitRepo(ref.Repo)
+	var comments []*gh.DraftReviewComment
+	var replies []forge.Draft
+	for _, d := range sub.Drafts {
+		switch {
+		case d.Kind == forge.DraftReply:
+			replies = append(replies, d)
+		case d.Position != nil:
+			pos := d.Position
+			c := &gh.DraftReviewComment{Path: new(pos.Path), Body: new(d.Body), Line: new(pos.Line), Side: new(ghSide(pos.Side))}
+			if pos.IsRange() {
+				c.StartLine, c.StartSide = new(pos.StartLine), new(ghSide(pos.StartSide))
+			}
+			comments = append(comments, c)
+		}
+	}
+	event := map[forge.Verdict]string{
+		forge.VerdictComment:        "COMMENT",
+		forge.VerdictApprove:        "APPROVE",
+		forge.VerdictRequestChanges: "REQUEST_CHANGES",
+	}[sub.Verdict]
+	if event == "" {
+		return forge.SubmitResult{}, fmt.Errorf("unknown verdict %q", sub.Verdict)
+	}
+	// A plain comment review with nothing in it is rejected; replies
+	// alone don't need one.
+	if len(comments) > 0 || strings.TrimSpace(sub.Body) != "" || sub.Verdict != forge.VerdictComment {
+		req := &gh.PullRequestReviewRequest{Body: new(sub.Body), Event: new(event), Comments: comments}
+		if sub.HeadSHA != "" {
+			req.CommitID = new(sub.HeadSHA)
+		}
+		if _, _, err := p.client.PullRequests.CreateReview(ctx, owner, name, int(ref.Number), req); err != nil {
+			return forge.SubmitResult{}, fmt.Errorf("submit review: %w", err)
+		}
+	}
+	res := forge.SubmitResult{Failed: map[string]string{}}
+	for _, d := range replies {
+		id, err := strconv.ParseInt(d.ThreadID, 10, 64)
+		if err == nil {
+			_, _, err = p.client.PullRequests.CreateCommentInReplyTo(ctx, owner, name, int(ref.Number), d.Body, id)
+		}
+		if err != nil {
+			res.Failed[d.ID] = err.Error()
+		}
+	}
+	return res, nil
+}
+
+func ghSide(s forge.Side) string {
+	if s == forge.SideOld {
+		return "LEFT"
+	}
+	return "RIGHT"
+}

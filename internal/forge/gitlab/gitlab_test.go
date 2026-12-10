@@ -2,9 +2,11 @@ package gitlab
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
@@ -215,5 +217,81 @@ func TestCloneSource(t *testing.T) {
 	want := forge.CloneSource{URL: "https://gitlab.example/grp/app.git", HeadRef: "refs/merge-requests/7/head", BaseRef: "refs/heads/develop", Username: "oauth2", Token: "tok"}
 	if src != want {
 		t.Errorf("src = %+v", src)
+	}
+}
+
+func TestSubmitReview(t *testing.T) {
+	var notes []map[string]any
+	var publish map[string]any
+	approved, deleted := false, 0
+	failOn := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		p := r.URL.EscapedPath()
+		switch {
+		case r.Method == http.MethodPost && p == "/api/v4/projects/grp%2Fapp/merge_requests/7/draft_notes":
+			if failOn != "" && body["note"] == failOn {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"message":"line_code invalid"}`)
+				return
+			}
+			notes = append(notes, body)
+			fmt.Fprintf(w, `{"id":%d}`, len(notes))
+		case r.Method == http.MethodDelete && strings.HasPrefix(p, "/api/v4/projects/grp%2Fapp/merge_requests/7/draft_notes/"):
+			deleted++
+			w.WriteHeader(http.StatusNoContent)
+		case p == "/api/v4/projects/grp%2Fapp/merge_requests/7/draft_notes/bulk_publish":
+			publish = body
+			w.WriteHeader(http.StatusNoContent)
+		case p == "/api/v4/projects/grp%2Fapp/merge_requests/7/approve":
+			approved = body["sha"] == "h"
+			fmt.Fprint(w, `{}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, p)
+		}
+	}))
+	defer srv.Close()
+	p, err := New(config.Account{Name: "l", Kind: config.GitLab, APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := forge.ChangeRef{Repo: "grp/app", Number: 7}
+	sub := forge.ReviewSubmission{Body: "summary", Verdict: forge.VerdictApprove, HeadSHA: "h", BaseSHA: "b", StartSHA: "s", Drafts: []forge.Draft{
+		{ID: "d1", Kind: forge.DraftInline, Body: "ctx", Position: &forge.Position{Path: "a.go", OldPath: "a.go", Side: forge.SideNew, Line: 5, OldLine: 4}},
+		{ID: "d2", Kind: forge.DraftReply, ThreadID: "disc1", Body: "reply"},
+	}}
+	res, err := p.SubmitReview(context.Background(), ref, sub)
+	if err != nil || res.VerdictError != "" {
+		t.Fatal(err, res)
+	}
+	if len(notes) != 3 || notes[2]["note"] != "summary" || notes[1]["in_reply_to_discussion_id"] != "disc1" {
+		t.Fatalf("notes = %v", notes)
+	}
+	pos := notes[0]["position"].(map[string]any)
+	if pos["new_line"] != float64(5) || pos["old_line"] != float64(4) || pos["head_sha"] != "h" || pos["base_sha"] != "b" || pos["start_sha"] != "s" {
+		t.Errorf("position = %v", pos)
+	}
+	if publish == nil || publish["reviewer_state"] != nil || !approved {
+		t.Errorf("publish = %v approved = %v", publish, approved)
+	}
+
+	// Request changes sets the reviewer state.
+	notes, publish = nil, nil
+	sub.Verdict = forge.VerdictRequestChanges
+	if _, err := p.SubmitReview(context.Background(), ref, sub); err != nil {
+		t.Fatal(err)
+	}
+	if publish["reviewer_state"] != "requested_changes" {
+		t.Errorf("publish = %v", publish)
+	}
+
+	// A failing draft note rolls back the ones already created.
+	notes, deleted, failOn = nil, 0, "reply"
+	if _, err := p.SubmitReview(context.Background(), ref, sub); err == nil || !strings.Contains(err.Error(), "line_code") {
+		t.Errorf("err = %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want the 1 created note rolled back", deleted)
 	}
 }

@@ -198,3 +198,50 @@ func TestCloneSource(t *testing.T) {
 		t.Errorf("src = %+v", src)
 	}
 }
+
+func TestSubmitReview(t *testing.T) {
+	var review map[string]any
+	var reply string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/api/v1/repos/o/r/pulls/7/reviews":
+			if r.Header.Get("Authorization") != "token tok" {
+				t.Error("missing token")
+			}
+			review = body
+			fmt.Fprint(w, `{"id":1}`)
+		case "/api/v1/repos/o/r/pulls/7/comments/12/replies":
+			reply = body["body"].(string)
+			fmt.Fprint(w, `{"id":2}`)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "t", Kind: config.Gitea, APIURL: srv.URL + "/api/v1"}, "tok", srv.Client())
+	sub := forge.ReviewSubmission{Verdict: forge.VerdictApprove, HeadSHA: "abc", Drafts: []forge.Draft{
+		{ID: "d1", Kind: forge.DraftInline, Body: "old", Position: &forge.Position{Path: "a.go", Side: forge.SideOld, Line: 3}},
+		{ID: "d2", Kind: forge.DraftInline, Body: "span", Position: &forge.Position{Path: "a.go", Side: forge.SideNew, Line: 9, StartLine: 7, StartSide: forge.SideNew}},
+		{ID: "d3", Kind: forge.DraftReply, ThreadID: "12", Body: "yep"},
+	}}
+	res, err := p.SubmitReview(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7}, sub)
+	if err != nil || len(res.Failed) != 0 {
+		t.Fatal(err, res)
+	}
+	if review["event"] != "APPROVED" || review["commit_id"] != "abc" {
+		t.Errorf("review = %v", review)
+	}
+	cs := review["comments"].([]any)
+	c0, c1 := cs[0].(map[string]any), cs[1].(map[string]any)
+	if c0["old_position"] != float64(3) || c0["new_position"] != nil {
+		t.Errorf("old-side comment = %v", c0)
+	}
+	if c1["new_position"] != float64(9) || !strings.HasPrefix(c1["body"].(string), "**Lines 7–9**") {
+		t.Errorf("range comment = %v", c1)
+	}
+	if reply != "yep" {
+		t.Errorf("reply = %q", reply)
+	}
+}

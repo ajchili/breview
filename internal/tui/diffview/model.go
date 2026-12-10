@@ -100,6 +100,7 @@ type Model struct {
 	review    state.Pending // local draft review
 	draftsErr error         // drafts couldn't be read: commenting disabled
 	composer  *composer     // open comment editor, if any
+	submit    *submitDialog // open submit dialog, if any
 
 	threads     []forge.Thread
 	threadsErr  error
@@ -179,14 +180,21 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
-	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.composer != nil {
-		// Cursor blinks and the like; keys are handled below.
+	if _, isKey := msg.(tea.KeyPressMsg); !isKey {
+		// Cursor blinks and the like for open editors; keys are handled
+		// below.
+		var cmds []tea.Cmd
 		var cmd tea.Cmd
-		m.composer.ta, cmd = m.composer.ta.Update(msg)
-		if cmd != nil {
-			m2, cmd2 := m.update(msg)
-			return m2, tea.Batch(cmd, cmd2)
+		if m.composer != nil {
+			m.composer.ta, cmd = m.composer.ta.Update(msg)
+			cmds = append(cmds, cmd)
 		}
+		if m.submit != nil {
+			m.submit.ta, cmd = m.submit.ta.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+		m, cmd = m.update(msg)
+		return m, tea.Batch(append(cmds, cmd)...)
 	}
 	return m.update(msg)
 }
@@ -246,7 +254,15 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
+	case submittedMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		return m, m.applySubmitted(msg)
 	case tea.KeyPressMsg:
+		if m.submit != nil {
+			return m.handleSubmitKey(msg)
+		}
 		if m.composer != nil {
 			return m.handleComposerKey(msg)
 		}
@@ -334,6 +350,15 @@ func lineAnchors(l diff.Line) []anchor {
 
 func (m *Model) rebuild() {
 	m.rows = m.rows[:0]
+	if orphans := m.orphanDrafts(); len(orphans) > 0 && len(m.order) > 0 {
+		// Rows need a file; the first one stands in (nothing file-specific
+		// is drawn for these rows).
+		fi := m.order[0]
+		m.rows = append(m.rows, row{kind: rowNote, file: fi, text: "Pending comments whose line or thread isn't in this diff:"})
+		for _, di := range orphans {
+			m.appendDraft(fi, di)
+		}
+	}
 	for _, fi := range m.order {
 		f := m.files[fi]
 		m.rows = append(m.rows, row{kind: rowFile, file: fi})
@@ -640,6 +665,8 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		return m, m.editDraft()
 	case "D":
 		m.deleteDraft()
+	case "S":
+		return m, m.openSubmit()
 	case "t":
 		m.showTree = !m.showTree
 		m.rebuildKeepingCursor() // the layout may switch with the pane width
@@ -830,6 +857,8 @@ func (m Model) View() string {
 		body = []string{errStyle.Render("Could not load diff: " + m.err.Error()), "", style.Dim("q to go back · o to open in browser")}
 	case len(m.files) == 0:
 		body = []string{style.Dim("No file changes.")}
+	case m.submit != nil:
+		body = m.renderSubmit(rows)
 	default:
 		body = m.renderPanes(rows)
 	}
@@ -845,7 +874,7 @@ func (m Model) View() string {
 		}
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · r reply · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · r reply · S submit · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"

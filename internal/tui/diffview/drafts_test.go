@@ -61,7 +61,7 @@ func TestDraftCommentLifecycle(t *testing.T) {
 		t.Fatalf("store = %+v, %v", p, err)
 	}
 	d := p.Drafts[0]
-	if d.Body != "quick nit" || d.Position == nil || *d.Position != (forge.Position{Path: "internal/cli/auth.go", Side: forge.SideNew, Line: 11}) || p.HeadSHA != "abc123" {
+	if d.Body != "quick nit" || d.Position == nil || *d.Position != (forge.Position{Path: "internal/cli/auth.go", OldPath: "internal/cli/auth.go", Side: forge.SideNew, Line: 11}) || p.HeadSHA != "abc123" {
 		t.Errorf("draft = %+v (head %s)", d, p.HeadSHA)
 	}
 	v := plain(m)

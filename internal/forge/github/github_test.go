@@ -291,3 +291,67 @@ func TestCloneSource(t *testing.T) {
 		t.Errorf("src = %+v", src)
 	}
 }
+
+func TestSubmitReview(t *testing.T) {
+	var review map[string]any
+	var replies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/repos/o/r/pulls/7/reviews":
+			review = body
+			fmt.Fprint(w, `{"id":1}`)
+		case "/repos/o/r/pulls/7/comments": // go-github replies via in_reply_to
+			if body["in_reply_to"] == float64(66) {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if body["in_reply_to"] == float64(55) {
+				replies = append(replies, body["body"].(string))
+			}
+			fmt.Fprint(w, `{"id":2}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	var _ forge.ReviewSubmitter = p
+	sub := forge.ReviewSubmission{Body: "LGTM mostly", Verdict: forge.VerdictRequestChanges, HeadSHA: "abc", Drafts: []forge.Draft{
+		{ID: "d1", Kind: forge.DraftInline, Body: "nit", Position: &forge.Position{Path: "a.go", Side: forge.SideOld, Line: 4}},
+		{ID: "d2", Kind: forge.DraftInline, Body: "range", Position: &forge.Position{Path: "a.go", Side: forge.SideNew, Line: 9, StartSide: forge.SideNew, StartLine: 7}},
+		{ID: "d3", Kind: forge.DraftReply, ThreadID: "55", Body: "agreed"},
+		{ID: "d4", Kind: forge.DraftReply, ThreadID: "66", Body: "boom"},
+	}}
+	res, err := p.SubmitReview(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7}, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if review["event"] != "REQUEST_CHANGES" || review["commit_id"] != "abc" || review["body"] != "LGTM mostly" {
+		t.Errorf("review = %v", review)
+	}
+	cs := review["comments"].([]any)
+	c0, c1 := cs[0].(map[string]any), cs[1].(map[string]any)
+	if c0["side"] != "LEFT" || c0["line"] != float64(4) || c1["start_line"] != float64(7) || c1["side"] != "RIGHT" {
+		t.Errorf("comments = %v", cs)
+	}
+	if fmt.Sprint(replies) != "[agreed]" || len(res.Failed) != 1 || res.Failed["d4"] == "" {
+		t.Errorf("replies = %v, failed = %v", replies, res.Failed)
+	}
+}
+
+func TestSubmitRepliesOnlySkipsEmptyReview(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reviews") {
+			t.Error("an empty COMMENT review would be rejected by GitHub")
+		}
+		fmt.Fprint(w, `{"id":2}`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	sub := forge.ReviewSubmission{Verdict: forge.VerdictComment, Drafts: []forge.Draft{{ID: "d", Kind: forge.DraftReply, ThreadID: "5", Body: "ok"}}}
+	if _, err := p.SubmitReview(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7}, sub); err != nil {
+		t.Fatal(err)
+	}
+}

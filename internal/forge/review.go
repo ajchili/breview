@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -18,15 +19,29 @@ const (
 // Position anchors an inline comment. A range spans StartLine..Line (on
 // StartSide..Side); StartLine 0 means a single line.
 type Position struct {
-	Path      string `json:"path"`
-	Side      Side   `json:"side"`
-	Line      int    `json:"line"`
-	StartSide Side   `json:"start_side,omitempty"`
-	StartLine int    `json:"start_line,omitempty"`
+	Path string `json:"path"`
+	// OldPath is the file's path before a rename (same as Path otherwise).
+	OldPath string `json:"old_path,omitempty"`
+	Side    Side   `json:"side"`
+	Line    int    `json:"line"`
+	// OldLine is an unchanged line's number in the old file, set when Side
+	// is new: GitLab anchors such lines by both numbers.
+	OldLine   int  `json:"old_line,omitempty"`
+	StartSide Side `json:"start_side,omitempty"`
+	StartLine int  `json:"start_line,omitempty"`
 }
 
 // IsRange reports whether the position spans several lines.
 func (p Position) IsRange() bool { return p.StartLine > 0 && p.StartLine != p.Line }
+
+// RangeNote prefixes a body with "Lines X–Y" for forges that can only
+// anchor a comment to one line (it then sits on the last line).
+func (p Position) RangeNote(body string) string {
+	if !p.IsRange() {
+		return body
+	}
+	return fmt.Sprintf("**Lines %d–%d**\n\n%s", p.StartLine, p.Line, body)
+}
 
 // Draft is a comment written locally, posted when the review is submitted.
 type Draft struct {
@@ -65,6 +80,9 @@ type ReviewSubmission struct {
 // nothing was posted, or the state is unknown.
 type SubmitResult struct {
 	Failed map[string]string
+	// VerdictError is set when the comments posted but recording the
+	// verdict separately (GitLab approval) failed.
+	VerdictError string
 }
 
 // ReviewSubmitter is implemented by providers that can post reviews.

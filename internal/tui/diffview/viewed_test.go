@@ -3,6 +3,7 @@ package diffview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,9 @@ func run(m Model, cmd tea.Cmd) Model {
 		return m
 	}
 	msg := cmd()
+	if strings.HasPrefix(fmt.Sprintf("%T", msg), "cursor.") {
+		return m // text cursor blinks reschedule forever; tests don't need them
+	}
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		for _, c := range batch {
 			m = run(m, c)
