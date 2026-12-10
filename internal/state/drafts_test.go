@@ -2,6 +2,7 @@ package state
 
 import (
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestDraftsRoundTrip(t *testing.T) {
 		t.Fatalf("got = %+v, %v", got, err)
 	}
 	info, err := os.Stat(refPath(d.Dir, ref))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (info.Mode().Perm() != 0o600 && runtime.GOOS != "windows") { // Windows has no Unix modes
 		t.Errorf("perm = %v, %v", info.Mode().Perm(), err)
 	}
 	// Emptying removes the file.
