@@ -23,6 +23,14 @@ breview auth remove work-gh
 
 Every token is checked against the forge before the account is saved. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
 
+## Colors
+
+breview uses full color when the terminal advertises it through `COLORTERM`, and falls back to the 256-color palette otherwise, where diff backgrounds are a much louder green and red. Some terminals support full color without saying so (macOS Terminal on macOS 26+, for example). For those, add this to your shell profile:
+
+```sh
+export COLORTERM=truecolor
+```
+
 ## Development
 
 Tools are pinned with [mise](https://mise.jdx.dev):
