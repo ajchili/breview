@@ -113,3 +113,35 @@ func TestLocalShowsProgress(t *testing.T) {
 		t.Errorf("progress not shown:\n%s", plain(m))
 	}
 }
+
+func TestLocalAddsFilesBeyondTheForgeLimit(t *testing.T) {
+	calls := 0
+	listed := sampleFiles()[:5] // nothing unavailable
+	extra := file("zz/extra.go", diff.Added, "@@ -0,0 +1 @@\n+package zz\n")
+	m := New(Options{
+		Summary:  forge.ChangeSummary{Ref: ref7},
+		Change:   &forge.Change{ChangedFiles: 6},
+		Provider: clonerProvider{fakeProvider: fakeProvider{files: listed}},
+		Local:    fakeLocal{files: append(sampleFiles()[:5], extra), calls: &calls},
+		Collapse: config.DefaultCollapse, Width: 140, Height: 60,
+	})
+	m = run(m, m.Init())
+	if calls != 1 || len(m.files) != 6 || m.files[5].Path() != "zz/extra.go" {
+		t.Fatalf("calls=%d files=%d", calls, len(m.files))
+	}
+	if !strings.Contains(plain(m), "Added 1 file(s) the forge didn't list") || !strings.Contains(plain(m), "zz/extra.go") {
+		t.Errorf("view:\n%s", plain(m))
+	}
+
+	// A complete list doesn't trigger git.
+	calls = 0
+	m = New(Options{
+		Summary: forge.ChangeSummary{Ref: ref7}, Change: &forge.Change{ChangedFiles: 5},
+		Provider: clonerProvider{fakeProvider: fakeProvider{files: listed}}, Local: fakeLocal{calls: &calls},
+		Width: 140, Height: 60,
+	})
+	_ = run(m, m.Init())
+	if calls != 0 {
+		t.Error("git should not run when the list is complete")
+	}
+}

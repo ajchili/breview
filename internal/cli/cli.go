@@ -83,7 +83,7 @@ func NewRootCmd(deps Deps) *cobra.Command {
 	root.SetErr(deps.Stderr)
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "config file (default $XDG_CONFIG_HOME/breview/config.yaml)")
 
-	root.AddCommand(a.newAuthCmd())
+	root.AddCommand(a.newAuthCmd(), a.newCacheCmd())
 	return root
 }
 

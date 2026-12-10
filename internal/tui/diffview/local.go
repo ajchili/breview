@@ -12,9 +12,10 @@ import (
 )
 
 // Local git fallback: when the forge's API leaves files without a diff
-// (too large) or fails to return the diff at all, the change is fetched
-// into a cached clone and diffed with git. The results replace the
-// missing files in place, so the cursor and viewed marks stay put.
+// (too large), returns fewer files than the change has (GitHub stops
+// listing at 3000), or fails to return the diff at all, the change is
+// fetched into a cached clone and diffed with git. The results fill in
+// the missing files, keeping the cursor and viewed marks where they are.
 
 // LocalDiffer computes a change's diff with git (localdiff.Cache).
 type LocalDiffer interface {
@@ -27,6 +28,13 @@ type localMsg struct {
 	err   error
 }
 
+// truncated reports whether the forge listed fewer files than the change
+// has.
+func (m Model) truncated() bool {
+	c := m.opts.Change
+	return c != nil && len(m.files) > 0 && c.ChangedFiles > len(m.files)
+}
+
 // needsLocal reports whether the API result calls for the git fallback.
 func (m Model) needsLocal() bool {
 	if m.opts.Local == nil {
@@ -35,7 +43,7 @@ func (m Model) needsLocal() bool {
 	if _, ok := m.opts.Provider.(forge.Cloner); !ok {
 		return false
 	}
-	if m.err != nil {
+	if m.err != nil || m.truncated() {
 		return true
 	}
 	for _, f := range m.files {
@@ -85,22 +93,50 @@ func (m *Model) applyLocal(msg localMsg) {
 	for _, f := range msg.files {
 		byPath[f.Path()] = f
 	}
-	replaced := 0
+	have := map[string]bool{}
+	replaced, unavailable := 0, 0
 	for i, f := range m.files {
+		have[f.Path()] = true
 		if !f.Unavailable {
 			continue
 		}
+		unavailable++
 		if lf, ok := byPath[f.Path()]; ok {
 			m.files[i] = lf
 			replaced++
 		}
 	}
-	if replaced == 0 {
+	// Files the forge didn't list at all go after the others, in git's
+	// order.
+	var added []diff.File
+	for _, f := range msg.files {
+		if !have[f.Path()] {
+			added = append(added, f)
+		}
+	}
+	if unavailable > 0 && replaced == 0 {
 		m.localErr = errors.New("the files were not in the local diff")
 	}
-	m.hlCache = map[[3]int]string{}
-	m.indexThreads()
-	m.rebuildKeepingCursor()
+	if len(added) == 0 {
+		m.hlCache = map[[3]int]string{}
+		m.indexThreads()
+		m.rebuildKeepingCursor()
+		return
+	}
+	var cur row
+	if m.cursor < len(m.rows) {
+		cur = m.rows[m.cursor]
+	}
+	m.setFiles(append(m.files, added...))
+	m.applyRemoteViewed()
+	for i, r := range m.rows {
+		if sameSpot(cur, r) {
+			m.cursor = i
+			break
+		}
+	}
+	m.clamp()
+	m.status = fmt.Sprintf("Added %d file(s) the forge didn't list, via git", len(added))
 }
 
 // unavailableNote explains a file the forge didn't return a diff for.
