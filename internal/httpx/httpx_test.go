@@ -55,7 +55,10 @@ func client(srv *httptest.Server, slept *[]time.Duration) *http.Client {
 func TestUnauthorizedBecomesAuthError(t *testing.T) {
 	srv, _, _ := fakeServer(t, status(401))
 	var slept []time.Duration
-	_, err := client(srv, &slept).Get(srv.URL)
+	resp, err := client(srv, &slept).Get(srv.URL)
+	if resp != nil {
+		resp.Body.Close()
+	}
 	var ae *AuthError
 	if !errors.As(err, &ae) || !strings.Contains(err.Error(), "work: the token was rejected") || !strings.Contains(err.Error(), "gh auth refresh") {
 		t.Errorf("err = %v", err)
@@ -96,7 +99,10 @@ func TestLongRateLimitIsAnError(t *testing.T) {
 	reset := strconv.FormatInt(t0.Add(30*time.Minute).Unix(), 10)
 	srv, n, _ := fakeServer(t, status(429, "RateLimit-Reset", reset))
 	var slept []time.Duration
-	_, err := client(srv, &slept).Get(srv.URL)
+	resp, err := client(srv, &slept).Get(srv.URL)
+	if resp != nil {
+		resp.Body.Close()
+	}
 	var rl *RateLimitError
 	if !errors.As(err, &rl) || !strings.Contains(err.Error(), "rate limited by the forge until") || !strings.Contains(err.Error(), "30m") {
 		t.Errorf("err = %v", err)
@@ -110,32 +116,52 @@ func TestPlainForbiddenIsNotRateLimit(t *testing.T) {
 	srv, n, _ := fakeServer(t, status(403))
 	var slept []time.Duration
 	resp, err := client(srv, &slept).Get(srv.URL)
-	if err != nil || resp.StatusCode != 403 || n.Load() != 1 {
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 || n.Load() != 1 {
 		t.Errorf("resp=%v err=%v n=%d", resp, err, n.Load())
 	}
+}
+
+// do runs a request and returns its status, closing the body.
+func do(t *testing.T, c *http.Client, method, url string) int {
+	t.Helper()
+	var body io.Reader
+	if method == http.MethodPost {
+		body = strings.NewReader("{}")
+	}
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 func TestServerErrorsRetriedOnlyForReads(t *testing.T) {
 	srv, n, _ := fakeServer(t, status(503), status(502))
 	var slept []time.Duration
-	resp, err := client(srv, &slept).Get(srv.URL)
-	if err != nil || resp.StatusCode != 200 || n.Load() != 3 || fmt.Sprint(slept) != "[1s 2s]" {
-		t.Errorf("GET: resp=%v err=%v n=%d slept=%v", resp, err, n.Load(), slept)
+	if code := do(t, client(srv, &slept), http.MethodGet, srv.URL); code != 200 || n.Load() != 3 || fmt.Sprint(slept) != "[1s 2s]" {
+		t.Errorf("GET: code=%d n=%d slept=%v", code, n.Load(), slept)
 	}
 
 	srv2, n2, _ := fakeServer(t, status(503))
-	resp, err = client(srv2, &slept).Post(srv2.URL, "application/json", strings.NewReader("{}"))
-	if err != nil || resp.StatusCode != 503 || n2.Load() != 1 {
-		t.Errorf("POST must not be retried: resp=%v err=%v n=%d", resp, err, n2.Load())
+	if code := do(t, client(srv2, &slept), http.MethodPost, srv2.URL); code != 503 || n2.Load() != 1 {
+		t.Errorf("POST must not be retried: code=%d n=%d", code, n2.Load())
 	}
 }
 
 func TestRetriesAreBounded(t *testing.T) {
 	srv, n, _ := fakeServer(t, status(503), status(503), status(503), status(503), status(503))
 	var slept []time.Duration
-	resp, err := client(srv, &slept).Get(srv.URL)
-	if err != nil || resp.StatusCode != 503 || n.Load() != 4 {
-		t.Errorf("resp=%v err=%v n=%d", resp, err, n.Load())
+	if code := do(t, client(srv, &slept), http.MethodGet, srv.URL); code != 503 || n.Load() != 4 {
+		t.Errorf("code=%d n=%d", code, n.Load())
 	}
 }
 
@@ -146,7 +172,10 @@ func TestCancelStopsWaiting(t *testing.T) {
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 	start := time.Now()
-	_, err := c.Do(req)
+	resp, err := c.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Errorf("err=%v after %v", err, time.Since(start))
 	}

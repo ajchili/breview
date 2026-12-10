@@ -265,7 +265,7 @@ accounts:
 
 **M5 — Polish**
 - [x] Keybinding help overlay (`?` in the diff view; the footer lists only common keys) · [ ] configurable theme
-- Handling rate limits, backoff, and token expiry
+- [x] Handling rate limits, backoff, and token expiry (`internal/httpx` under every forge client: rate limits waited out up to 60s for any method, longer ones reported with the reset time; 502/503/504 and network errors retried with backoff for reads only; a 401 names the account and how to fix its token)
 
 ## Testing strategy
 
