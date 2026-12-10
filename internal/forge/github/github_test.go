@@ -271,3 +271,23 @@ func TestGraphQLErrors(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestCloneSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/o/r/pulls/7" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"number":7,"base":{"ref":"main","repo":{"clone_url":"https://github.com/o/r.git"}}}`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	var _ forge.Cloner = p
+	src, err := p.CloneSource(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := forge.CloneSource{URL: "https://github.com/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main", Username: "x-access-token", Token: "tok"}
+	if src != want {
+		t.Errorf("src = %+v", src)
+	}
+}

@@ -18,6 +18,7 @@ import (
 // Provider talks to one GitHub account.
 type Provider struct {
 	acct   config.Account
+	token  string
 	client *gh.Client
 }
 
@@ -32,7 +33,7 @@ func New(acct config.Account, token string, httpClient *http.Client) (*Provider,
 	if err != nil {
 		return nil, fmt.Errorf("github client for %q: %w", acct.Name, err)
 	}
-	return &Provider{acct: acct, client: c}, nil
+	return &Provider{acct: acct, token: token, client: c}, nil
 }
 
 // Account returns the account this provider serves.
@@ -346,4 +347,21 @@ func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forg
 	}
 	forge.SortThreads(out)
 	return out, nil
+}
+
+// CloneSource implements forge.Cloner. refs/pull/N/head lives in the base
+// repository, so forks need no extra remote.
+func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.CloneSource, error) {
+	owner, name := splitRepo(ref.Repo)
+	pr, _, err := p.client.PullRequests.Get(ctx, owner, name, int(ref.Number))
+	if err != nil {
+		return forge.CloneSource{}, fmt.Errorf("get pull request %s: %w", ref, err)
+	}
+	return forge.CloneSource{
+		URL:      pr.GetBase().GetRepo().GetCloneURL(),
+		HeadRef:  fmt.Sprintf("refs/pull/%d/head", ref.Number),
+		BaseRef:  "refs/heads/" + pr.GetBase().GetRef(),
+		Username: "x-access-token",
+		Token:    p.token,
+	}, nil
 }

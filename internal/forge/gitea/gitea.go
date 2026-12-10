@@ -172,8 +172,11 @@ type pull struct {
 }
 
 type branch struct {
-	Ref string `json:"ref"`
-	SHA string `json:"sha"`
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Repo struct {
+		CloneURL string `json:"clone_url"`
+	} `json:"repo"`
 }
 
 type review struct {
@@ -419,4 +422,24 @@ func (p *Provider) ListThreads(ctx context.Context, ref forge.ChangeRef) ([]forg
 	}
 	forge.SortThreads(out)
 	return out, nil
+}
+
+// CloneSource implements forge.Cloner. refs/pull/N/head lives in the base
+// repository, so forks need no extra remote.
+func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.CloneSource, error) {
+	var pr pull
+	if err := p.get(ctx, fmt.Sprintf("%s/pulls/%d", repoPath(ref), ref.Number), &pr); err != nil {
+		return forge.CloneSource{}, fmt.Errorf("get pull request %s: %w", ref, err)
+	}
+	user := p.acct.Username
+	if user == "" {
+		user = "oauth2" // placeholder; Gitea accepts a token as the basic-auth password
+	}
+	return forge.CloneSource{
+		URL:      pr.Base.Repo.CloneURL,
+		HeadRef:  fmt.Sprintf("refs/pull/%d/head", ref.Number),
+		BaseRef:  "refs/heads/" + pr.Base.Ref,
+		Username: user,
+		Token:    p.token,
+	}, nil
 }

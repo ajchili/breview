@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/forge/providers"
 	"github.com/ajchili/breview/internal/inbox"
+	"github.com/ajchili/breview/internal/localdiff"
 	"github.com/ajchili/breview/internal/state"
 	"github.com/ajchili/breview/internal/tui"
 	tuiinbox "github.com/ajchili/breview/internal/tui/inbox"
@@ -130,7 +132,7 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		viewed = nil // marks then last only for the session
 	}
-	return a.deps.RunTUI(tui.Options{
+	opts := tui.Options{
 		Providers:        byName,
 		CollapsePatterns: c.CollapsePatterns,
 		Viewed:           viewed,
@@ -140,7 +142,15 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 			SaveCache: func(s inbox.Snapshot) error { return inbox.SaveCache(cachePath, s) },
 			OpenURL:   browser.Open,
 		},
-	})
+	}
+	// The git fallback for oversized diffs needs git; without it those
+	// files just point to the browser.
+	if _, err := exec.LookPath("git"); err == nil {
+		if cache, err := localdiff.NewCache(); err == nil {
+			opts.Local = cache
+		}
+	}
+	return a.deps.RunTUI(opts)
 }
 
 func (a *app) readTokenDefault(prompt string) (string, error) {

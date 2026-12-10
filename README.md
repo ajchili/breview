@@ -31,6 +31,10 @@ breview uses full color when the terminal advertises it through `COLORTERM`, and
 export COLORTERM=truecolor
 ```
 
+## Large diffs
+
+When a forge's API won't return a file's diff because it's too large, breview fetches the change with git and diffs it locally. This needs `git` on your PATH. Clones are cached under `~/.cache/breview/repos` (or `$XDG_CACHE_HOME`); they're blobless, so only the files a diff touches are downloaded. Delete that directory to reclaim space.
+
 ## Development
 
 Tools are pinned with [mise](https://mise.jdx.dev):

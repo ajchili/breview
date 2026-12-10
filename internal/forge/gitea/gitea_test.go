@@ -179,3 +179,22 @@ func TestListThreads(t *testing.T) {
 		t.Errorf("replies across reviews should join one thread: %+v", ts[1])
 	}
 }
+
+func TestCloneSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/repos/o/r/pulls/7" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `{"number":7,"base":{"ref":"main","repo":{"clone_url":"https://git.home.lan/o/r.git"}}}`)
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "t", Kind: config.Gitea, APIURL: srv.URL + "/api/v1", Username: "kim"}, "tok", srv.Client())
+	src, err := p.CloneSource(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := forge.CloneSource{URL: "https://git.home.lan/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main", Username: "kim", Token: "tok"}
+	if src != want {
+		t.Errorf("src = %+v", src)
+	}
+}

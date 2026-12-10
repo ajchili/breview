@@ -19,6 +19,7 @@ import (
 // Provider talks to one GitLab account.
 type Provider struct {
 	acct   config.Account
+	token  string
 	client *gl.Client
 }
 
@@ -32,7 +33,7 @@ func New(acct config.Account, token string, httpClient *http.Client) (*Provider,
 	if err != nil {
 		return nil, fmt.Errorf("gitlab client for %q: %w", acct.Name, err)
 	}
-	return &Provider{acct: acct, client: c}, nil
+	return &Provider{acct: acct, token: token, client: c}, nil
 }
 
 // Account returns the account this provider serves.
@@ -372,4 +373,24 @@ func gitlabThread(d *gl.Discussion) (forge.Thread, bool) {
 		t.Comments = append(t.Comments, c)
 	}
 	return t, len(t.Comments) > 0
+}
+
+// CloneSource implements forge.Cloner. refs/merge-requests/N/head lives in
+// the target project, so forks need no extra remote.
+func (p *Provider) CloneSource(ctx context.Context, ref forge.ChangeRef) (forge.CloneSource, error) {
+	mr, _, err := p.client.MergeRequests.GetMergeRequest(ref.Repo, ref.Number, nil, gl.WithContext(ctx))
+	if err != nil {
+		return forge.CloneSource{}, fmt.Errorf("get merge request %s: %w", ref, err)
+	}
+	proj, _, err := p.client.Projects.GetProject(ref.Repo, nil, gl.WithContext(ctx))
+	if err != nil {
+		return forge.CloneSource{}, fmt.Errorf("get project %s: %w", ref.Repo, err)
+	}
+	return forge.CloneSource{
+		URL:      proj.HTTPURLToRepo,
+		HeadRef:  fmt.Sprintf("refs/merge-requests/%d/head", ref.Number),
+		BaseRef:  "refs/heads/" + mr.TargetBranch,
+		Username: "oauth2",
+		Token:    p.token,
+	}, nil
 }

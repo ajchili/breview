@@ -44,7 +44,7 @@ internal/
     gitlab/
     gitea/
   diff/                 unified diff parser → normalized hunks/lines
-  gitlocal/             cached bare clones, PR ref fetching, git diff
+  localdiff/            cached bare clones, PR ref fetching, git diff
   inbox/                concurrent cross-account fetch, merge, on-disk cache
   browser/              open URLs in the default browser
   drafts/               local pending-review store (draft comments per PR)
@@ -240,13 +240,14 @@ accounts:
 - [x] Syntax highlighting (Chroma, GitHub light/dark colors) with tinted add/remove backgrounds
 - [x] Unified layout · [x] side-by-side toggle (`s`; needs a 100-column diff pane, `t` hides the tree to make room; the choice carries over to the next diff)
 - [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`, `]c`/`[c`) · [x] search (`/`, then `n`/`N`; expands collapsed files with matches)
-- [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
+- [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [x] local git fallback for files the API omits or a failed API diff · [ ] other switch triggers (existing clone, truncated file lists, a "load full context" key)
 - [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
 - [x] Marking files viewed (GitHub sync, local storage elsewhere; viewed files collapse and the cursor opens on the first file left to review)
 - [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [x] `💬 N` badges, and `n`/`N` open collapsed files that have threads
 - Notes:
   - Open the diff with `d` or `enter` on the detail page.
-  - Files the forge won't return a diff for (too large) show a note pointing to `o`. The local clone path will fix that.
+  - Files the forge won't return a diff for (too large) are fetched with git into a blobless bare clone under `~/.cache/breview/repos/<account>/<repo>.git`, diffed against the merge base, and swapped in place. The token goes to git as an HTTP header through `GIT_CONFIG_*` environment variables, never the command line or the clone's config. Prompts and credential helpers are disabled.
+  - The cache has no size limit or cleanup yet. A `breview cache clean` command belongs in M5.
   - In side-by-side, a removed run is paired row by row with the added lines after it. M4 commenting there needs a side picker (`h`/`l`) for rows that have both.
   - Gitea threads are built by grouping review comments that share a path, side and line. Gitea's API has no explicit thread ID.
 

@@ -63,3 +63,22 @@ type ViewedSyncer interface {
 	ViewedFiles(ctx context.Context, ref ChangeRef) (map[string]bool, error)
 	SetViewed(ctx context.Context, ref ChangeRef, path string, viewed bool) error
 }
+
+// CloneSource describes how to fetch a change with git, for computing
+// diffs locally when the forge's API won't return them (too large).
+type CloneSource struct {
+	// URL is the HTTPS clone URL of the repository the change targets.
+	URL string
+	// HeadRef is the forge's ref for the change head (works for forks),
+	// e.g. refs/pull/7/head or refs/merge-requests/7/head.
+	HeadRef string
+	// BaseRef is the target branch, e.g. refs/heads/main.
+	BaseRef string
+	// Username and Token authenticate over HTTPS (basic auth).
+	Username, Token string
+}
+
+// Cloner is implemented by providers that can describe a CloneSource.
+type Cloner interface {
+	CloneSource(ctx context.Context, ref ChangeRef) (CloneSource, error)
+}

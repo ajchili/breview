@@ -190,3 +190,30 @@ func TestListThreads(t *testing.T) {
 		t.Errorf("[1] = %+v", ts[1])
 	}
 }
+
+func TestCloneSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/grp%2Fapp/merge_requests/7":
+			fmt.Fprint(w, `{"iid":7,"target_branch":"develop"}`)
+		case "/api/v4/projects/grp%2Fapp":
+			fmt.Fprint(w, `{"id":1,"http_url_to_repo":"https://gitlab.example/grp/app.git"}`)
+		default:
+			t.Errorf("path = %s", r.URL.EscapedPath())
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, err := New(config.Account{Name: "l", Kind: config.GitLab, APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := p.CloneSource(context.Background(), forge.ChangeRef{Repo: "grp/app", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := forge.CloneSource{URL: "https://gitlab.example/grp/app.git", HeadRef: "refs/merge-requests/7/head", BaseRef: "refs/heads/develop", Username: "oauth2", Token: "tok"}
+	if src != want {
+		t.Errorf("src = %+v", src)
+	}
+}

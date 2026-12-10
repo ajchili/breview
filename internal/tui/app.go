@@ -23,6 +23,8 @@ type Options struct {
 	CollapsePatterns func(repoKey string) []string
 	// Viewed stores files marked viewed. Optional.
 	Viewed *state.Viewed
+	// Local computes diffs with git when a forge's API can't. Optional.
+	Local diffview.LocalDiffer
 }
 
 // Model is the root model.
@@ -127,6 +129,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Split:    m.split,
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
+			Local:    m.opts.Local,
 		})
 		m.diff = &d
 		return m, d.Init()

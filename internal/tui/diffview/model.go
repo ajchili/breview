@@ -50,6 +50,8 @@ type Options struct {
 	// Viewed stores files marked viewed. Optional; nil keeps marks in
 	// memory only.
 	Viewed *state.Viewed
+	// Local computes diffs with git when the API can't. Optional.
+	Local LocalDiffer
 }
 
 type rowKind int
@@ -105,6 +107,8 @@ type Model struct {
 	query          string // active search; n/N step through its matches
 	pending        string // first key of a two-key binding (]f, za, gg…)
 	loading        bool
+	localLoading   bool  // git fallback running
+	localErr       error // git fallback failed (shown on unavailable files)
 	err            error
 	status         string
 }
@@ -187,6 +191,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.err = msg.err
 		m.setFiles(msg.files)
 		m.applyRemoteViewed()
+		if m.needsLocal() {
+			return m, m.startLocal()
+		}
+	case localMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.applyLocal(msg)
 	case remoteViewedMsg:
 		if msg.seq != m.seq {
 			return m, nil
@@ -322,7 +334,7 @@ func (m *Model) rebuild() {
 		case f.Binary:
 			note("Binary file not shown")
 		case f.Unavailable:
-			note("Diff not provided by the forge (file too large) · o to open in browser")
+			note(m.unavailableNote())
 		case len(f.Hunks) == 0 && f.Status == diff.Renamed:
 			note("File renamed without changes")
 		case len(f.Hunks) == 0:
@@ -742,6 +754,8 @@ func (m Model) View() string {
 	switch {
 	case m.loading:
 		body = []string{style.Dim("Loading diff…")}
+	case m.err != nil && m.localLoading:
+		body = []string{style.Dim("The forge didn't return the diff (" + m.err.Error() + ") · fetching it with git…")}
 	case m.err != nil:
 		body = []string{errStyle.Render("Could not load diff: " + m.err.Error()), "", style.Dim("q to go back · o to open in browser")}
 	case len(m.files) == 0:
