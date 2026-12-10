@@ -369,3 +369,22 @@ func TestLineBackgroundsByProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpOverlay(t *testing.T) {
+	m := load(t, sampleFiles(), nil, 140, 60)
+	if !strings.Contains(plain(m), "? help") {
+		t.Error("footer should point to ?")
+	}
+	m = press(m, "?")
+	v := plain(m)
+	for _, want := range []string{"Keys", "Review", "suggest a change", "resolve / unresolve", "ctrl+e"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("help missing %q", want)
+		}
+	}
+	cur := m.cursor
+	m = press(m, "j") // closes without moving
+	if m.help || m.cursor != cur {
+		t.Error("any key should just close help")
+	}
+}

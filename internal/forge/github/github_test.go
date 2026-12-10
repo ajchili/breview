@@ -355,3 +355,36 @@ func TestSubmitRepliesOnlySkipsEmptyReview(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSetResolved(t *testing.T) {
+	var mutation, threadID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if strings.HasPrefix(body.Query, "mutation") {
+			mutation, _ = body.Variables["id"].(string)
+			threadID = strings.Fields(body.Query)[3]
+			fmt.Fprint(w, `{"data":{}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
+			{"id":"PRRT_a","isResolved":false,"comments":{"nodes":[{"databaseId":10}]}},
+			{"id":"PRRT_b","isResolved":false,"comments":{"nodes":[{"databaseId":20}]}}],
+			"pageInfo":{"hasNextPage":false}}}}}}`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, APIURL: srv.URL}, "tok", srv.Client())
+	var _ forge.ThreadResolver = p
+	if err := p.SetResolved(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7}, forge.Thread{ID: "20"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if mutation != "PRRT_b" || !strings.HasPrefix(threadID, "resolveReviewThread") {
+		t.Errorf("mutation %q on %q", threadID, mutation)
+	}
+	if err := p.SetResolved(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7}, forge.Thread{ID: "99"}, true); err == nil {
+		t.Error("unknown thread should error")
+	}
+}

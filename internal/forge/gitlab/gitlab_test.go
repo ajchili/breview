@@ -307,3 +307,22 @@ func TestGitLabSuggestions(t *testing.T) {
 		t.Errorf("single line should be unchanged: %q", got)
 	}
 }
+
+func TestSetResolved(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = fmt.Sprintf("%s %s %v", r.Method, r.URL.EscapedPath(), body["resolved"])
+		fmt.Fprint(w, `{"id":"abc"}`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "l", Kind: config.GitLab, APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	var _ forge.ThreadResolver = p
+	if err := p.SetResolved(context.Background(), forge.ChangeRef{Repo: "grp/app", Number: 7}, forge.Thread{ID: "abc"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got != "PUT /api/v4/projects/grp%2Fapp/merge_requests/7/discussions/abc true" {
+		t.Errorf("got %q", got)
+	}
+}

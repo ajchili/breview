@@ -102,6 +102,7 @@ type Model struct {
 	composer  *composer     // open comment editor, if any
 	submit    *submitDialog // open submit dialog, if any
 
+	help         bool // showing all keys (?)
 	visual       bool // selecting a line range (v)
 	visualAnchor row  // where the selection started
 
@@ -257,6 +258,11 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
+	case resolvedMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.applyResolved(msg)
 	case editorDoneMsg:
 		m.applyEditor(msg)
 	case submittedMsg:
@@ -273,6 +279,10 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		if m.prompting {
 			return m.handleSearchInput(msg)
+		}
+		if m.help {
+			m.help = false
+			return m, nil
 		}
 		return m.handleKey(msg.String())
 	}
@@ -684,6 +694,10 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		m.deleteDraft()
 	case "S":
 		return m, m.openSubmit()
+	case "x":
+		return m, m.toggleResolved()
+	case "?":
+		m.help = true
 	case "t":
 		m.showTree = !m.showTree
 		m.rebuildKeepingCursor() // the layout may switch with the pane width
@@ -874,6 +888,8 @@ func (m Model) View() string {
 		body = []string{errStyle.Render("Could not load diff: " + m.err.Error()), "", style.Dim("q to go back · o to open in browser")}
 	case len(m.files) == 0:
 		body = []string{style.Dim("No file changes.")}
+	case m.help:
+		body = m.renderHelp(rows)
 	case m.submit != nil:
 		body = m.renderSubmit(rows)
 	default:
@@ -891,7 +907,7 @@ func (m Model) View() string {
 		}
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · v range · C suggest · r reply · S submit · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := shortHelp
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"

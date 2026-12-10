@@ -89,3 +89,9 @@ type SubmitResult struct {
 type ReviewSubmitter interface {
 	SubmitReview(ctx context.Context, ref ChangeRef, sub ReviewSubmission) (SubmitResult, error)
 }
+
+// ThreadResolver is implemented by providers that can resolve threads.
+// Resolving is applied immediately, not staged with the review.
+type ThreadResolver interface {
+	SetResolved(ctx context.Context, ref ChangeRef, t Thread, resolved bool) error
+}

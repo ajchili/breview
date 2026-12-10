@@ -500,3 +500,12 @@ func gitlabSuggestions(body string, pos *forge.Position) string {
 	}
 	return strings.ReplaceAll(body, "```suggestion\n", fmt.Sprintf("```suggestion:-%d+0\n", pos.Line-pos.StartLine))
 }
+
+// SetResolved implements forge.ThreadResolver.
+func (p *Provider) SetResolved(ctx context.Context, ref forge.ChangeRef, t forge.Thread, resolved bool) error {
+	opt := &gl.ResolveMergeRequestDiscussionOptions{Resolved: gl.Ptr(resolved)}
+	if _, _, err := p.client.Discussions.ResolveMergeRequestDiscussion(ref.Repo, ref.Number, t.ID, opt, gl.WithContext(ctx)); err != nil {
+		return fmt.Errorf("resolve discussion: %w", err)
+	}
+	return nil
+}

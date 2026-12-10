@@ -529,3 +529,14 @@ func (p *Provider) SubmitReview(ctx context.Context, ref forge.ChangeRef, sub fo
 	}
 	return res, nil
 }
+
+// SetResolved implements forge.ThreadResolver. The endpoints were added
+// in Gitea 1.26; a thread is identified by its first comment.
+func (p *Provider) SetResolved(ctx context.Context, ref forge.ChangeRef, t forge.Thread, resolved bool) error {
+	action := "unresolve"
+	if resolved {
+		action = "resolve"
+	}
+	path := fmt.Sprintf("%s/pulls/comments/%s/%s", repoPath(ref), url.PathEscape(t.ID), action)
+	return p.send(ctx, http.MethodPost, path, map[string]any{}, nil)
+}

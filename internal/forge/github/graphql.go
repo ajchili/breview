@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/ajchili/breview/internal/forge"
@@ -133,18 +134,24 @@ const threadsQuery = `query($owner: String!, $name: String!, $number: Int!, $aft
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
-        nodes { isResolved comments(first: 1) { nodes { databaseId } } }
+        nodes { id isResolved comments(first: 1) { nodes { databaseId } } }
         pageInfo { hasNextPage endCursor }
       }
     }
   }
 }`
 
-// resolvedRoots returns the REST IDs of root comments whose thread is
-// resolved.
-func (p *Provider) resolvedRoots(ctx context.Context, ref forge.ChangeRef) (map[int64]bool, error) {
+// reviewThread links a GraphQL review thread to its REST root comment.
+type reviewThread struct {
+	nodeID   string
+	rootID   int64
+	resolved bool
+}
+
+// reviewThreads lists the PR's review threads.
+func (p *Provider) reviewThreads(ctx context.Context, ref forge.ChangeRef) ([]reviewThread, error) {
 	owner, name := splitRepo(ref.Repo)
-	out := map[int64]bool{}
+	var out []reviewThread
 	var after any
 	for {
 		var page struct {
@@ -152,7 +159,8 @@ func (p *Provider) resolvedRoots(ctx context.Context, ref forge.ChangeRef) (map[
 				PullRequest struct {
 					ReviewThreads struct {
 						Nodes []struct {
-							IsResolved bool `json:"isResolved"`
+							ID         string `json:"id"`
+							IsResolved bool   `json:"isResolved"`
 							Comments   struct {
 								Nodes []struct {
 									DatabaseID int64 `json:"databaseId"`
@@ -173,8 +181,8 @@ func (p *Provider) resolvedRoots(ctx context.Context, ref forge.ChangeRef) (map[
 		}
 		rt := page.Repository.PullRequest.ReviewThreads
 		for _, n := range rt.Nodes {
-			if n.IsResolved && len(n.Comments.Nodes) > 0 {
-				out[n.Comments.Nodes[0].DatabaseID] = true
+			if len(n.Comments.Nodes) > 0 {
+				out = append(out, reviewThread{n.ID, n.Comments.Nodes[0].DatabaseID, n.IsResolved})
 			}
 		}
 		if !rt.PageInfo.HasNextPage {
@@ -183,4 +191,49 @@ func (p *Provider) resolvedRoots(ctx context.Context, ref forge.ChangeRef) (map[
 		after = rt.PageInfo.EndCursor
 	}
 	return out, nil
+}
+
+// resolvedRoots returns the REST IDs of root comments whose thread is
+// resolved.
+func (p *Provider) resolvedRoots(ctx context.Context, ref forge.ChangeRef) (map[int64]bool, error) {
+	ts, err := p.reviewThreads(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int64]bool{}
+	for _, t := range ts {
+		if t.resolved {
+			out[t.rootID] = true
+		}
+	}
+	return out, nil
+}
+
+// SetResolved implements forge.ThreadResolver via GraphQL
+// (resolveReviewThread / unresolveReviewThread).
+func (p *Provider) SetResolved(ctx context.Context, ref forge.ChangeRef, t forge.Thread, resolved bool) error {
+	root, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return fmt.Errorf("thread id %q: %w", t.ID, err)
+	}
+	ts, err := p.reviewThreads(ctx, ref)
+	if err != nil {
+		return err
+	}
+	node := ""
+	for _, rt := range ts {
+		if rt.rootID == root {
+			node = rt.nodeID
+		}
+	}
+	if node == "" {
+		return fmt.Errorf("thread %s not found", t.ID)
+	}
+	mutation := "unresolveReviewThread"
+	if resolved {
+		mutation = "resolveReviewThread"
+	}
+	q := fmt.Sprintf(`mutation($id: ID!) { %s(input: {threadId: $id}) { thread { isResolved } } }`, mutation)
+	var out map[string]any
+	return p.graphql(ctx, q, map[string]any{"id": node}, &out)
 }

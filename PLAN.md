@@ -124,7 +124,7 @@ Normalized inline position: `{Path, Side (Old/New), Line, HeadSHA, BaseSHA, Star
 **Comments (all in the first version):**
 - **Multi-line ranges:** select with `v`, then comment. GitHub uses `start_line`/`line`, and GitLab uses `position[line_range]`. Gitea anchors to one line only, so the comment goes on the last line of the range with a "Lines X–Y" note added to the body.
 - **Suggested changes:** `C` fills the composer with a ```` ```suggestion ```` block containing the selected lines. Each forge gets its own syntax: GitLab uses `suggestion:-N+M` for multi-line suggestions, while GitHub and Gitea infer the range from the comment.
-- **Resolve threads:** applied immediately, not staged, because resolving is a state change rather than review content. GitHub needs GraphQL (`resolveReviewThread`), GitLab uses `PUT .../discussions/:id` with `resolved`, and Gitea's resolve endpoint still needs confirming.
+- **Resolve threads:** applied immediately, not staged, because resolving is a state change rather than review content. GitHub needs GraphQL (`resolveReviewThread`), GitLab uses `PUT .../discussions/:id` with `resolved`, and Gitea (1.26+) uses `POST /repos/{owner}/{repo}/pulls/comments/{id}/resolve` and `/unresolve`.
 - **Markdown preview:** `ctrl+p` in the composer switches between editing and a Glamour-rendered preview.
 
 **Collapsed files (tests, Markdown and lockfiles by default):**
@@ -256,13 +256,13 @@ accounts:
 - [x] Draft inline comments (old or new side) with `c`, replies with `r`, `e` edit, `D` delete · [x] general summary (in the submit dialog) · drafts whose thread or file isn't shown are listed at the top of the diff
 - [x] Line-range selection (`v`, within one hunk), multi-line comments, suggested changes (`C`; GitLab ranges become `suggestion:-N+0`)
 - [x] Composer: inline text area, `ctrl+e` to open `$VISUAL`/`$EDITOR`, `ctrl+p` for markdown preview
-- Resolving / unresolving threads (applied immediately)
+- [x] Resolving / unresolving threads with `x` (applied immediately; GitHub GraphQL, GitLab discussions, Gitea 1.26+ `pulls/comments/{id}/resolve`)
 - [x] Submit dialog (`S`) with a Comment / Approve / Request changes verdict; Approve and Request changes hidden on your own change; `esc` keeps the summary as a draft
 - [x] `SubmitReview` for GitHub and Gitea (one call, then replies), and for GitLab (draft notes, then bulk publish with `reviewer_state`, then approve; created draft notes are rolled back if one fails)
 - [x] Stale-head warning (confirm to submit against the drafting commit) and retry after partial failure (failed drafts kept and marked)
 
 **M5 — Polish**
-- Keybinding help overlay, configurable theme
+- [x] Keybinding help overlay (`?` in the diff view; the footer lists only common keys) · [ ] configurable theme
 - Handling rate limits, backoff, and token expiry
 
 ## Testing strategy

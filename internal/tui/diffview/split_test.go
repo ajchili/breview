@@ -49,8 +49,8 @@ func TestSplitLayout(t *testing.T) {
 	if !both {
 		t.Errorf("old and new not side by side:\n%s", plain(m))
 	}
-	if !strings.Contains(plain(m), "s split") {
-		t.Error("footer should mention s")
+	if h := press(m, "?"); !strings.Contains(plain(h), "unified / side-by-side") {
+		t.Error("help should mention s")
 	}
 	// Every rendered row fits the width.
 	for i, l := range strings.Split(m.View(), "\n") {

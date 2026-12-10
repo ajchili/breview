@@ -245,3 +245,25 @@ func TestSubmitReview(t *testing.T) {
 		t.Errorf("reply = %q", reply)
 	}
 }
+
+func TestSetResolved(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "t", Kind: config.Gitea, APIURL: srv.URL + "/api/v1"}, "tok", srv.Client())
+	ref := forge.ChangeRef{Repo: "o/r", Number: 7}
+	var _ forge.ThreadResolver = p
+	if err := p.SetResolved(context.Background(), ref, forge.Thread{ID: "12"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetResolved(context.Background(), ref, forge.Thread{ID: "12"}, false); err != nil {
+		t.Fatal(err)
+	}
+	want := "[POST /api/v1/repos/o/r/pulls/comments/12/resolve POST /api/v1/repos/o/r/pulls/comments/12/unresolve]"
+	if fmt.Sprint(paths) != want {
+		t.Errorf("paths = %v", paths)
+	}
+}
