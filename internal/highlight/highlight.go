@@ -26,10 +26,22 @@ type Highlighter struct {
 }
 
 // New returns a highlighter using GitHub's dark or light colors.
-func New(dark bool) *Highlighter {
-	name := "github"
-	if dark {
-		name = "github-dark"
+func New(dark bool) *Highlighter { return NewStyle("", dark) }
+
+// StyleExists reports whether name is a known Chroma style.
+func StyleExists(name string) bool {
+	_, ok := styles.Registry[name]
+	return ok
+}
+
+// NewStyle returns a highlighter using the named Chroma style, or GitHub's
+// dark or light colors when name is empty or unknown.
+func NewStyle(name string, dark bool) *Highlighter {
+	if !StyleExists(name) {
+		name = "github"
+		if dark {
+			name = "github-dark"
+		}
 	}
 	return &Highlighter{
 		style:  styles.Get(name),

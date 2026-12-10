@@ -178,3 +178,29 @@ func TestCollapsedDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateUI(t *testing.T) {
+	known := func(s string) bool { return s == "dracula" }
+	for _, u := range []UI{{}, {Theme: "auto"}, {Theme: "dark", Syntax: "dracula"}, {Theme: "light"}} {
+		if err := ValidateUI(u, known); err != nil {
+			t.Errorf("%+v: %v", u, err)
+		}
+	}
+	if err := ValidateUI(UI{Theme: "solarized"}, known); err == nil || !strings.Contains(err.Error(), "auto, dark or light") {
+		t.Errorf("bad theme: %v", err)
+	}
+	if err := ValidateUI(UI{Syntax: "nope"}, known); err == nil || !strings.Contains(err.Error(), "not a known style") {
+		t.Errorf("bad syntax: %v", err)
+	}
+}
+
+func TestUIRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(p, []byte("ui:\n  theme: light\n  syntax: dracula\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil || c.UI.Theme != "light" || c.UI.Syntax != "dracula" {
+		t.Errorf("c = %+v, err = %v", c.UI, err)
+	}
+}

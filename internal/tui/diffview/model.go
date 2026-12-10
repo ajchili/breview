@@ -42,6 +42,8 @@ type Options struct {
 	Height   int
 	// Dark selects the syntax-highlighting and diff background palette.
 	Dark bool
+	// Syntax names a Chroma style; empty means GitHub's light/dark.
+	Syntax string
 	// Profile is the terminal's color support; the zero value (Unknown)
 	// is treated as true color.
 	Profile colorprofile.Profile
@@ -152,7 +154,7 @@ func New(opts Options) Model {
 	}
 	m := Model{
 		opts:     opts,
-		hl:       highlight.New(opts.Dark),
+		hl:       highlight.NewStyle(opts.Syntax, opts.Dark),
 		hlCache:  map[[3]int]string{},
 		expanded: map[int]bool{},
 		seq:      nextSeq.Add(1),

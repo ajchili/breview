@@ -21,6 +21,7 @@ import (
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/forge/providers"
+	"github.com/ajchili/breview/internal/highlight"
 	"github.com/ajchili/breview/internal/inbox"
 	"github.com/ajchili/breview/internal/localdiff"
 	"github.com/ajchili/breview/internal/state"
@@ -119,6 +120,9 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	if a.deps.RunTUI == nil {
 		return errors.New("TUI not available")
 	}
+	if err := config.ValidateUI(c.UI, highlight.StyleExists); err != nil {
+		return err
+	}
 	cachePath, err := inbox.DefaultCachePath()
 	if err != nil {
 		return err
@@ -141,6 +145,8 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 		CollapsePatterns: c.CollapsePatterns,
 		Viewed:           viewed,
 		Drafts:           drafts,
+		Theme:            c.UI.Theme,
+		Syntax:           c.UI.Syntax,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },

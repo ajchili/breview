@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/state"
 	"github.com/ajchili/breview/internal/tui/detail"
@@ -27,6 +28,11 @@ type Options struct {
 	Local diffview.LocalDiffer
 	// Drafts stores pending reviews. Optional; nil disables commenting.
 	Drafts *state.Drafts
+	// Theme is config.ThemeAuto (follow the terminal), ThemeDark or
+	// ThemeLight.
+	Theme string
+	// Syntax names a Chroma style for code; empty means GitHub's.
+	Syntax string
 }
 
 // Model is the root model.
@@ -46,7 +52,7 @@ type Model struct {
 
 // New creates the app.
 func New(opts Options) Model {
-	return Model{opts: opts, inbox: inbox.New(opts.Inbox), width: 80, height: 24, dark: true}
+	return Model{opts: opts, inbox: inbox.New(opts.Inbox), width: 80, height: 24, dark: opts.Theme != config.ThemeLight}
 }
 
 // Run starts the program on the terminal.
@@ -87,6 +93,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ColorProfileMsg:
 		m.profile = msg.Profile
 	case tea.BackgroundColorMsg:
+		if m.forcedTheme() {
+			return m, nil // keep the configured theme; views never see it
+		}
 		m.dark = msg.IsDark()
 
 	case inbox.OpenMsg:
@@ -129,6 +138,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Height:   m.height,
 			Dark:     m.dark,
 			Profile:  m.profile,
+			Syntax:   m.opts.Syntax,
 			Split:    m.split,
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
@@ -180,4 +190,9 @@ func (m Model) View() tea.View {
 	}
 	v.AltScreen = true
 	return v
+}
+
+// forcedTheme reports whether the config pins dark or light.
+func (m Model) forcedTheme() bool {
+	return m.opts.Theme == config.ThemeDark || m.opts.Theme == config.ThemeLight
 }

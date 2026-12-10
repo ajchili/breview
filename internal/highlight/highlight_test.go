@@ -42,3 +42,18 @@ func TestLightAndDarkDiffer(t *testing.T) {
 		t.Error("light and dark schemes should differ")
 	}
 }
+
+func TestNewStyle(t *testing.T) {
+	if !StyleExists("dracula") || StyleExists("not-a-style") {
+		t.Fatal("StyleExists")
+	}
+	if got := NewStyle("dracula", false).style.Name; got != "dracula" {
+		t.Errorf("named style = %s", got)
+	}
+	if got := NewStyle("", true).style.Name; got != "github-dark" {
+		t.Errorf("default dark = %s", got)
+	}
+	if got := NewStyle("bogus", false).style.Name; got != "github" {
+		t.Errorf("unknown falls back = %s", got)
+	}
+}

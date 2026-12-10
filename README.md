@@ -31,6 +31,14 @@ breview uses full color when the terminal advertises it through `COLORTERM`, and
 export COLORTERM=truecolor
 ```
 
+The theme follows your terminal's background by default. To pin it, or to pick another code highlighting style (any [Chroma style](https://xyproto.github.io/splash/docs/), e.g. `dracula`, `monokai`, `nord`), add to `~/.config/breview/config.yaml`:
+
+```yaml
+ui:
+  theme: dark      # auto (default), dark or light
+  syntax: dracula  # default: GitHub's light/dark colors
+```
+
 ## Large diffs
 
 When a forge's API won't return a file's diff because it's too large, breview fetches the change with git and diffs it locally. This needs `git` on your PATH. Clones are cached under `~/.cache/breview/repos` (or `$XDG_CACHE_HOME`); they're blobless, so only the files a diff touches are downloaded. Run `breview cache clean` (or `breview cache clean --repos` for just the clones) to reclaim space; drafts and viewed marks are kept.

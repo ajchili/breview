@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -109,4 +110,30 @@ func TestOpenDetailAndBack(t *testing.T) {
 }
 func (fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
 	return nil, nil
+}
+
+func TestThemeSetting(t *testing.T) {
+	white := tea.BackgroundColorMsg{Color: color.White}
+	black := tea.BackgroundColorMsg{Color: color.Black}
+
+	auto := New(Options{})
+	tm, _ := auto.Update(white)
+	if tm.(Model).dark {
+		t.Error("auto should follow a light terminal")
+	}
+
+	dark := New(Options{Theme: config.ThemeDark})
+	tm, _ = dark.Update(white)
+	if !tm.(Model).dark {
+		t.Error("theme: dark must ignore the terminal")
+	}
+
+	light := New(Options{Theme: config.ThemeLight})
+	if light.dark {
+		t.Error("theme: light should start light")
+	}
+	tm, _ = light.Update(black)
+	if tm.(Model).dark {
+		t.Error("theme: light must ignore the terminal")
+	}
 }

@@ -68,6 +68,7 @@ var DefaultCollapse = []string{
 type Config struct {
 	Accounts []Account              `yaml:"accounts"`
 	Review   Review                 `yaml:"review,omitempty"`
+	UI       UI                     `yaml:"ui,omitempty"`
 	Repos    map[string]RepoOptions `yaml:"repos,omitempty"`
 }
 
@@ -92,6 +93,36 @@ type Account struct {
 
 // AuthGH is the Account.Auth value that delegates to the gh CLI.
 const AuthGH = "gh"
+
+// UI holds display settings.
+type UI struct {
+	// Theme is "auto" (default: follow the terminal background), "dark"
+	// or "light".
+	Theme string `yaml:"theme,omitempty"`
+	// Syntax names a Chroma style for code highlighting (e.g. "dracula",
+	// "monokai"); empty uses GitHub's light or dark style.
+	Syntax string `yaml:"syntax,omitempty"`
+}
+
+// Themes.
+const (
+	ThemeAuto  = "auto"
+	ThemeDark  = "dark"
+	ThemeLight = "light"
+)
+
+// ValidateUI checks UI settings; styleExists reports known syntax styles.
+func ValidateUI(u UI, styleExists func(string) bool) error {
+	switch u.Theme {
+	case "", ThemeAuto, ThemeDark, ThemeLight:
+	default:
+		return fmt.Errorf("ui.theme %q: use auto, dark or light", u.Theme)
+	}
+	if u.Syntax != "" && !styleExists(u.Syntax) {
+		return fmt.Errorf("ui.syntax %q is not a known style (see https://xyproto.github.io/splash/docs/)", u.Syntax)
+	}
+	return nil
+}
 
 // Review holds global review preferences.
 type Review struct {
