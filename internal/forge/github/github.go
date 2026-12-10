@@ -90,3 +90,162 @@ func repoFromURL(u string) (string, error) {
 	}
 	return after, nil
 }
+
+func splitRepo(repo string) (owner, name string) {
+	owner, name, _ = strings.Cut(repo, "/")
+	return owner, name
+}
+
+// GetChange implements forge.Provider.
+func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.Change, error) {
+	owner, name := splitRepo(ref.Repo)
+	pr, _, err := p.client.PullRequests.Get(ctx, owner, name, int(ref.Number))
+	if err != nil {
+		return nil, fmt.Errorf("get pull request %s: %w", ref, err)
+	}
+
+	var events []forge.ReviewEvent
+	opts := &gh.ListOptions{PerPage: 100}
+	for {
+		reviews, resp, err := p.client.PullRequests.ListReviews(ctx, owner, name, int(ref.Number), opts)
+		if err != nil {
+			return nil, fmt.Errorf("list reviews for %s: %w", ref, err)
+		}
+		for _, r := range reviews {
+			st, ok := reviewState(r.GetState())
+			if !ok {
+				continue
+			}
+			events = append(events, forge.ReviewEvent{User: r.GetUser().GetLogin(), State: st, At: r.GetSubmittedAt().Time})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+
+	var users, teams []string
+	for _, u := range pr.RequestedReviewers {
+		users = append(users, u.GetLogin())
+	}
+	for _, t := range pr.RequestedTeams {
+		teams = append(teams, t.GetSlug())
+	}
+
+	c := &forge.Change{
+		ChangeSummary: forge.ChangeSummary{
+			Ref:       ref,
+			Title:     pr.GetTitle(),
+			Author:    pr.GetUser().GetLogin(),
+			URL:       pr.GetHTMLURL(),
+			Draft:     pr.GetDraft(),
+			CreatedAt: pr.GetCreatedAt().Time,
+			UpdatedAt: pr.GetUpdatedAt().Time,
+		},
+		Body:         pr.GetBody(),
+		State:        forge.StateOpen,
+		SourceBranch: pr.GetHead().GetRef(),
+		TargetBranch: pr.GetBase().GetRef(),
+		HeadSHA:      pr.GetHead().GetSHA(),
+		BaseSHA:      pr.GetBase().GetSHA(),
+		Additions:    pr.GetAdditions(),
+		Deletions:    pr.GetDeletions(),
+		ChangedFiles: pr.GetChangedFiles(),
+		Reviewers:    forge.MergeReviewers(users, teams, events),
+	}
+	switch {
+	case pr.GetMerged():
+		c.State = forge.StateMerged
+	case pr.GetState() == "closed":
+		c.State = forge.StateClosed
+	}
+	for _, l := range pr.Labels {
+		c.Labels = append(c.Labels, l.GetName())
+	}
+	return c, nil
+}
+
+func reviewState(s string) (forge.ReviewState, bool) {
+	switch s {
+	case "APPROVED":
+		return forge.ReviewApproved, true
+	case "CHANGES_REQUESTED":
+		return forge.ReviewChangesRequested, true
+	case "COMMENTED":
+		return forge.ReviewCommented, true
+	case "DISMISSED":
+		return forge.ReviewDismissed, true
+	}
+	return "", false // PENDING: the viewer's own unsubmitted review
+}
+
+// GetChecks implements forge.Provider. It merges check runs (GitHub Actions
+// and apps) with legacy commit statuses.
+func (p *Provider) GetChecks(ctx context.Context, ref forge.ChangeRef, headSHA string) ([]forge.Check, error) {
+	owner, name := splitRepo(ref.Repo)
+	var out []forge.Check
+
+	runOpts := &gh.ListCheckRunsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
+	for {
+		res, resp, err := p.client.Checks.ListCheckRunsForRef(ctx, owner, name, headSHA, runOpts)
+		if err != nil {
+			return nil, fmt.Errorf("list check runs: %w", err)
+		}
+		for _, r := range res.CheckRuns {
+			out = append(out, forge.Check{
+				Name:        r.GetName(),
+				Status:      checkRunStatus(r.GetStatus(), r.GetConclusion()),
+				Description: r.GetOutput().GetTitle(),
+				URL:         r.GetHTMLURL(),
+			})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		runOpts.Page = resp.NextPage
+	}
+
+	combined, _, err := p.client.Repositories.GetCombinedStatus(ctx, owner, name, headSHA, &gh.ListOptions{PerPage: 100})
+	if err != nil {
+		return nil, fmt.Errorf("get commit status: %w", err)
+	}
+	for _, s := range combined.Statuses {
+		out = append(out, forge.Check{
+			Name:        s.GetContext(),
+			Status:      commitStatus(s.GetState()),
+			Description: s.GetDescription(),
+			URL:         s.GetTargetURL(),
+		})
+	}
+	return out, nil
+}
+
+func checkRunStatus(status, conclusion string) forge.CheckStatus {
+	switch status {
+	case "queued", "requested", "waiting", "pending":
+		return forge.CheckPending
+	case "in_progress":
+		return forge.CheckRunning
+	}
+	switch conclusion {
+	case "success":
+		return forge.CheckSuccess
+	case "failure", "timed_out", "action_required", "startup_failure":
+		return forge.CheckFailure
+	case "cancelled":
+		return forge.CheckCancelled
+	case "skipped":
+		return forge.CheckSkipped
+	}
+	return forge.CheckNeutral
+}
+
+func commitStatus(state string) forge.CheckStatus {
+	switch state {
+	case "success":
+		return forge.CheckSuccess
+	case "failure", "error":
+		return forge.CheckFailure
+	}
+	return forge.CheckPending
+}

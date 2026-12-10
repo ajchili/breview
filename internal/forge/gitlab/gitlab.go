@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	gl "gitlab.com/gitlab-org/api/client-go"
@@ -119,4 +120,167 @@ func projectPath(webURL string) (string, error) {
 		return "", fmt.Errorf("unexpected merge request URL %q", webURL)
 	}
 	return path, nil
+}
+
+// GetChange implements forge.Provider.
+func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.Change, error) {
+	mr, _, err := p.client.MergeRequests.GetMergeRequest(ref.Repo, ref.Number, nil, gl.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("get merge request %s: %w", ref, err)
+	}
+	revs, _, err := p.client.MergeRequests.GetMergeRequestReviewers(ref.Repo, ref.Number, gl.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("get reviewers for %s: %w", ref, err)
+	}
+	approvals, _, err := p.client.MergeRequests.GetMergeRequestApprovals(ref.Repo, ref.Number, gl.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("get approvals for %s: %w", ref, err)
+	}
+
+	c := &forge.Change{
+		ChangeSummary: forge.ChangeSummary{
+			Ref:   ref,
+			Title: mr.Title,
+			URL:   mr.WebURL,
+			Draft: mr.Draft,
+		},
+		Body:         mr.Description,
+		SourceBranch: mr.SourceBranch,
+		TargetBranch: mr.TargetBranch,
+		HeadSHA:      mr.DiffRefs.HeadSha,
+		BaseSHA:      mr.DiffRefs.BaseSha,
+		StartSHA:     mr.DiffRefs.StartSha,
+		Labels:       mr.Labels,
+		Additions:    -1,
+		Deletions:    -1,
+		ChangedFiles: -1,
+		Reviewers:    gitlabReviewers(mr.Reviewers, revs, approvals),
+	}
+	if c.HeadSHA == "" {
+		c.HeadSHA = mr.SHA
+	}
+	if n, err := strconv.Atoi(mr.ChangesCount); err == nil {
+		c.ChangedFiles = n // "1000+" for huge MRs stays unknown
+	}
+	if mr.Author != nil {
+		c.Author = mr.Author.Username
+	}
+	if mr.CreatedAt != nil {
+		c.CreatedAt = *mr.CreatedAt
+	}
+	if mr.UpdatedAt != nil {
+		c.UpdatedAt = *mr.UpdatedAt
+	}
+	switch mr.State {
+	case "merged":
+		c.State = forge.StateMerged
+	case "closed", "locked":
+		c.State = forge.StateClosed
+	default:
+		c.State = forge.StateOpen
+	}
+	return c, nil
+}
+
+// gitlabReviewers combines assigned reviewers, their reviewer states and the
+// approval list. Approvals are authoritative for "approved"; users who
+// approved without being assigned as reviewers are included too.
+func gitlabReviewers(assigned []*gl.BasicUser, states []*gl.MergeRequestReviewer, approvals *gl.MergeRequestApprovals) []forge.Reviewer {
+	stateOf := map[string]forge.ReviewState{}
+	for _, r := range states {
+		if r.User == nil {
+			continue
+		}
+		switch r.State {
+		case "requested_changes":
+			stateOf[r.User.Username] = forge.ReviewChangesRequested
+		case "reviewed":
+			stateOf[r.User.Username] = forge.ReviewCommented
+		case "approved":
+			stateOf[r.User.Username] = forge.ReviewApproved
+		}
+	}
+	if approvals != nil {
+		for _, a := range approvals.ApprovedBy {
+			if a != nil && a.User != nil {
+				stateOf[a.User.Username] = forge.ReviewApproved
+			}
+		}
+	}
+
+	var out []forge.Reviewer
+	seen := map[string]bool{}
+	for _, u := range assigned {
+		if u == nil || seen[u.Username] {
+			continue
+		}
+		seen[u.Username] = true
+		st, ok := stateOf[u.Username]
+		if !ok {
+			st = forge.ReviewPending
+		}
+		out = append(out, forge.Reviewer{Name: u.Username, State: st})
+	}
+	if approvals != nil {
+		for _, a := range approvals.ApprovedBy {
+			if a == nil || a.User == nil || seen[a.User.Username] {
+				continue
+			}
+			seen[a.User.Username] = true
+			out = append(out, forge.Reviewer{Name: a.User.Username, State: forge.ReviewApproved})
+		}
+	}
+	return out
+}
+
+// GetChecks implements forge.Provider using the merge request's head
+// pipeline. headSHA is unused: GitLab tracks the MR's pipeline itself.
+func (p *Provider) GetChecks(ctx context.Context, ref forge.ChangeRef, _ string) ([]forge.Check, error) {
+	mr, _, err := p.client.MergeRequests.GetMergeRequest(ref.Repo, ref.Number, nil, gl.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("get merge request %s: %w", ref, err)
+	}
+	if mr.HeadPipeline == nil {
+		return nil, nil
+	}
+	opts := &gl.ListJobsOptions{ListOptions: gl.ListOptions{PerPage: 100, Page: 1}}
+	var out []forge.Check
+	for {
+		jobs, resp, err := p.client.Jobs.ListPipelineJobs(ref.Repo, mr.HeadPipeline.ID, opts, gl.WithContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("list pipeline jobs: %w", err)
+		}
+		for _, j := range jobs {
+			out = append(out, forge.Check{
+				Name:        j.Name,
+				Status:      jobStatus(j.Status),
+				Description: j.Stage,
+				URL:         j.WebURL,
+				Optional:    j.AllowFailure,
+			})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	return out, nil
+}
+
+func jobStatus(s string) forge.CheckStatus {
+	switch s {
+	case "running":
+		return forge.CheckRunning
+	case "success":
+		return forge.CheckSuccess
+	case "failed":
+		return forge.CheckFailure
+	case "canceled", "canceling":
+		return forge.CheckCancelled
+	case "skipped":
+		return forge.CheckSkipped
+	case "manual":
+		return forge.CheckNeutral
+	}
+	return forge.CheckPending // created, pending, preparing, scheduled, waiting_*
 }

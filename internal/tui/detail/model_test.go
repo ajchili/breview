@@ -1,0 +1,187 @@
+package detail
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/forge"
+)
+
+var t0 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+type fakeProvider struct {
+	change    *forge.Change
+	changeErr error
+	checks    []forge.Check
+	checksErr error
+	gotSHA    string
+}
+
+func (f *fakeProvider) Account() config.Account { return config.Account{Name: "work", Username: "me"} }
+func (f *fakeProvider) ListReviewRequested(context.Context) ([]forge.ChangeSummary, error) {
+	return nil, nil
+}
+func (f *fakeProvider) GetChange(context.Context, forge.ChangeRef) (*forge.Change, error) {
+	return f.change, f.changeErr
+}
+func (f *fakeProvider) GetChecks(_ context.Context, _ forge.ChangeRef, sha string) ([]forge.Check, error) {
+	f.gotSHA = sha
+	return f.checks, f.checksErr
+}
+
+var summary = forge.ChangeSummary{
+	Ref:   forge.ChangeRef{Account: "work", Repo: "o/r", Number: 7},
+	Title: "Add inbox",
+	URL:   "https://h/o/r/pull/7",
+}
+
+func sampleChange() *forge.Change {
+	return &forge.Change{
+		ChangeSummary: forge.ChangeSummary{
+			Ref: summary.Ref, Title: "Add inbox (fresh)", Author: "alice",
+			CreatedAt: t0.Add(-48 * time.Hour), UpdatedAt: t0.Add(-3 * time.Hour),
+		},
+		Body:         "## Why\n\nBecause **reviews** matter.\n\n- one\n- two",
+		State:        forge.StateOpen,
+		SourceBranch: "feat/inbox",
+		TargetBranch: "main",
+		HeadSHA:      "abc123",
+		Labels:       []string{"ui", "tui"},
+		Additions:    120, Deletions: 30, ChangedFiles: 8,
+		Reviewers: []forge.Reviewer{
+			{Name: "me", State: forge.ReviewPending},
+			{Name: "bob", State: forge.ReviewApproved},
+			{Name: "carol", State: forge.ReviewChangesRequested},
+			{Name: "core", Team: true, State: forge.ReviewPending},
+		},
+	}
+}
+
+// load drives the model through Init → change → checks.
+func load(t *testing.T, p *fakeProvider, w, h int) Model {
+	t.Helper()
+	m := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: w, Height: h, Dark: true})
+	cmd := m.Init()
+	for cmd != nil {
+		var next tea.Cmd
+		m, next = m.Update(cmd())
+		cmd = next
+	}
+	return m
+}
+
+func plain(m Model) string { return ansi.Strip(m.View()) }
+
+func TestRendersAllSections(t *testing.T) {
+	p := &fakeProvider{change: sampleChange(), checks: []forge.Check{
+		{Name: "build", Status: forge.CheckSuccess},
+		{Name: "test", Status: forge.CheckFailure, Description: "2 tests failed"},
+		{Name: "flaky", Status: forge.CheckFailure, Optional: true},
+		{Name: "lint", Status: forge.CheckRunning},
+	}}
+	m := load(t, p, 100, 60)
+	if p.gotSHA != "abc123" {
+		t.Errorf("checks fetched for %q", p.gotSHA)
+	}
+	out := plain(m)
+	for _, want := range []string{
+		"o/r#7", "Add inbox (fresh)", "open",
+		"@alice wants to merge feat/inbox → main",
+		"opened 2d ago", "updated 3h ago", "+120 −30 in 8 files",
+		"Labels: ui, tui",
+		"@me", "review pending (you)", "@bob", "approved", "changes requested", "team:core",
+		"2 failed", "1 running", "1 passed",
+		"2 tests failed", "allowed to fail",
+		"Why", "reviews", "one",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q", want)
+		}
+	}
+	// Failures are listed before passes.
+	if strings.Index(out, "test ") > strings.Index(out, "build") {
+		t.Error("failed checks should sort first")
+	}
+	if strings.Contains(out, "**reviews**") {
+		t.Error("markdown should be rendered, not raw")
+	}
+}
+
+func TestLoadErrorsAndRetry(t *testing.T) {
+	p := &fakeProvider{changeErr: errors.New("HTTP 404")}
+	m := load(t, p, 80, 20)
+	if !strings.Contains(plain(m), "Could not load: HTTP 404") {
+		t.Fatalf("view:\n%s", plain(m))
+	}
+	p.change, p.changeErr = sampleChange(), nil
+	p.checksErr = errors.New("forbidden")
+	m, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if cmd == nil || !m.loading {
+		t.Fatal("r should reload")
+	}
+	for cmd != nil {
+		var next tea.Cmd
+		m, next = m.Update(cmd())
+		cmd = next
+	}
+	out := plain(m)
+	if !strings.Contains(out, "@alice") || !strings.Contains(out, "Could not load checks: forbidden") {
+		t.Errorf("view:\n%s", out)
+	}
+}
+
+func TestStaleResultsIgnored(t *testing.T) {
+	p := &fakeProvider{change: sampleChange()}
+	old := New(Options{Summary: summary, Provider: p, Width: 80, Height: 20})
+	staleCmd := old.Init()
+	m := New(Options{Summary: summary, Provider: p, Width: 80, Height: 20})
+	m, _ = m.Update(staleCmd()) // result from the earlier view instance
+	if m.change != nil || !m.loading {
+		t.Error("result for a different view instance should be ignored")
+	}
+}
+
+func TestScrollAndBack(t *testing.T) {
+	c := sampleChange()
+	c.Body = strings.Repeat("line\n\n", 100)
+	m := load(t, &fakeProvider{change: c}, 80, 20)
+	if !strings.Contains(plain(m), "%") {
+		t.Error("long content should show a scroll percentage")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	if m.offset == 0 || m.offset != len(m.lines)-m.bodyRows() {
+		t.Errorf("G should scroll to bottom, offset=%d", m.offset)
+	}
+	if lines := strings.Count(m.View(), "\n") + 1; lines != 20 {
+		t.Errorf("view has %d lines, want 20", lines)
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if _, ok := cmd().(BackMsg); !ok {
+		t.Error("q should go back")
+	}
+}
+
+func TestStateBadges(t *testing.T) {
+	for _, tc := range []struct {
+		mutate func(*forge.Change)
+		want   string
+	}{
+		{func(c *forge.Change) { c.State = forge.StateMerged }, "merged"},
+		{func(c *forge.Change) { c.State = forge.StateClosed }, "closed"},
+		{func(c *forge.Change) { c.Draft = true }, "draft"},
+	} {
+		c := sampleChange()
+		tc.mutate(c)
+		m := load(t, &fakeProvider{change: c}, 80, 20)
+		if !strings.Contains(strings.SplitN(plain(m), "\n", 2)[0], tc.want) {
+			t.Errorf("header missing %q", tc.want)
+		}
+	}
+}

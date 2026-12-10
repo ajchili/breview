@@ -45,6 +45,9 @@ type Model struct {
 	showHelp   bool
 }
 
+// OpenMsg asks the parent to show the detail view for a change.
+type OpenMsg struct{ Summary forge.ChangeSummary }
+
 type fetchedMsg struct{ snap data.Snapshot }
 type openedMsg struct{ err error }
 type cacheSavedMsg struct{ err error }
@@ -140,7 +143,11 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		selected := m.selectedRef()
 		m.sort = m.sort.Next()
 		m.setItems(selected)
-	case "enter", "o":
+	case "enter", "l", "right":
+		if it, ok := m.selected(); ok {
+			return m, func() tea.Msg { return OpenMsg{it} }
+		}
+	case "o":
 		if it, ok := m.selected(); ok && m.opts.OpenURL != nil {
 			open, u := m.opts.OpenURL, it.URL
 			return m, func() tea.Msg { return openedMsg{open(u)} }
@@ -213,7 +220,7 @@ func (m Model) footerLines() []string {
 	if m.showHelp {
 		lines = append(lines,
 			dimStyle.Render("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
-			dimStyle.Render("enter/o open in browser · r refresh · s cycle sort · q quit"),
+			dimStyle.Render("enter open · o open in browser · r refresh · s cycle sort · q quit"),
 		)
 	} else {
 		lines = append(lines, dimStyle.Render("enter open · r refresh · s sort · ? help · q quit"))

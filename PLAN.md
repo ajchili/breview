@@ -223,10 +223,16 @@ accounts:
   - Each account is capped at 300 items.
   - Until M2, `enter` opens the PR in the browser.
 
-**M2 — Detail view**
+**M2 — Detail view** ✅
 - Description (Glamour), state, author, reviewers and their review state, labels
 - Normalized CI checks with pass/fail/pending indicators
 - `o` opens the PR/MR in the browser as an escape hatch
+- Notes:
+  - **Reviewer state:** GitHub and Gitea share one rule. An open review request means pending; otherwise the latest approve, request-changes or dismissal counts; a comment counts only if there's nothing more decisive.
+  - **GitLab:** combines the reviewers endpoint with the approvals list. Approvals decide "approved", and people who approved without being assigned as reviewers are included.
+  - **Checks:** GitHub merges check runs with commit statuses. GitLab lists the jobs of the MR's head pipeline, with jobs that are allowed to fail marked as such. Gitea uses the combined commit status, which includes Gitea Actions.
+  - **Colors:** the terminal background is detected so descriptions render legibly on light and dark themes.
+  - **No cache yet:** details are fetched each time a PR is opened.
 
 **M3 — Diff view**
 - Unified diff parser, file tree, scrollable diff with syntax highlighting

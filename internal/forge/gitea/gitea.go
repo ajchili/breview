@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ajchili/breview/internal/config"
@@ -119,4 +120,179 @@ func (p *Provider) get(ctx context.Context, path string, v any) error {
 		return fmt.Errorf("decode %s: %w", req.URL.Path, err)
 	}
 	return nil
+}
+
+func repoPath(ref forge.ChangeRef) string {
+	owner, name, _ := strings.Cut(ref.Repo, "/")
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+}
+
+type pull struct {
+	issue
+	Body      string `json:"body"`
+	State     string `json:"state"`
+	Merged    bool   `json:"merged"`
+	Draft     bool   `json:"draft"`
+	Head      branch `json:"head"`
+	Base      branch `json:"base"`
+	MergeBase string `json:"merge_base"`
+	Labels    []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	RequestedReviewers []struct {
+		Login string `json:"login"`
+	} `json:"requested_reviewers"`
+	RequestedTeams []struct {
+		Name string `json:"name"`
+	} `json:"requested_reviewers_teams"`
+	Additions    *int `json:"additions"`
+	Deletions    *int `json:"deletions"`
+	ChangedFiles *int `json:"changed_files"`
+}
+
+type branch struct {
+	Ref string `json:"ref"`
+	SHA string `json:"sha"`
+}
+
+type review struct {
+	User struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	State       string    `json:"state"`
+	Dismissed   bool      `json:"dismissed"`
+	SubmittedAt time.Time `json:"submitted_at"`
+}
+
+func intOr(p *int, def int) int {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// GetChange implements forge.Provider.
+func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.Change, error) {
+	base := fmt.Sprintf("%s/pulls/%d", repoPath(ref), ref.Number)
+	var pr pull
+	if err := p.get(ctx, base, &pr); err != nil {
+		return nil, fmt.Errorf("get pull request %s: %w", ref, err)
+	}
+
+	var events []forge.ReviewEvent
+	for page := 1; ; page++ {
+		var reviews []review
+		q := url.Values{"limit": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
+		if err := p.get(ctx, base+"/reviews?"+q.Encode(), &reviews); err != nil {
+			return nil, fmt.Errorf("list reviews for %s: %w", ref, err)
+		}
+		for _, r := range reviews {
+			st, ok := reviewState(r.State, r.Dismissed)
+			if ok {
+				events = append(events, forge.ReviewEvent{User: r.User.Login, State: st, At: r.SubmittedAt})
+			}
+		}
+		if len(reviews) < pageSize {
+			break
+		}
+	}
+
+	var users, teams []string
+	for _, u := range pr.RequestedReviewers {
+		users = append(users, u.Login)
+	}
+	for _, t := range pr.RequestedTeams {
+		teams = append(teams, t.Name)
+	}
+
+	c := &forge.Change{
+		ChangeSummary: forge.ChangeSummary{
+			Ref:       ref,
+			Title:     pr.Title,
+			Author:    pr.User.Login,
+			URL:       pr.HTMLURL,
+			Draft:     pr.Draft,
+			CreatedAt: pr.CreatedAt,
+			UpdatedAt: pr.UpdatedAt,
+		},
+		Body:         pr.Body,
+		State:        forge.StateOpen,
+		SourceBranch: pr.Head.Ref,
+		TargetBranch: pr.Base.Ref,
+		HeadSHA:      pr.Head.SHA,
+		BaseSHA:      pr.MergeBase,
+		Additions:    intOr(pr.Additions, -1),
+		Deletions:    intOr(pr.Deletions, -1),
+		ChangedFiles: intOr(pr.ChangedFiles, -1),
+		Reviewers:    forge.MergeReviewers(users, teams, events),
+	}
+	if c.BaseSHA == "" {
+		c.BaseSHA = pr.Base.SHA
+	}
+	switch {
+	case pr.Merged:
+		c.State = forge.StateMerged
+	case pr.State == "closed":
+		c.State = forge.StateClosed
+	}
+	for _, l := range pr.Labels {
+		c.Labels = append(c.Labels, l.Name)
+	}
+	return c, nil
+}
+
+func reviewState(s string, dismissed bool) (forge.ReviewState, bool) {
+	if dismissed {
+		return forge.ReviewDismissed, true
+	}
+	switch s {
+	case "APPROVED":
+		return forge.ReviewApproved, true
+	case "REQUEST_CHANGES":
+		return forge.ReviewChangesRequested, true
+	case "COMMENT":
+		return forge.ReviewCommented, true
+	}
+	// PENDING is an unsubmitted draft; REQUEST_REVIEW is a review request,
+	// already covered by requested_reviewers.
+	return "", false
+}
+
+// GetChecks implements forge.Provider using the combined commit status,
+// which includes Gitea Actions results.
+func (p *Provider) GetChecks(ctx context.Context, ref forge.ChangeRef, headSHA string) ([]forge.Check, error) {
+	var combined struct {
+		Statuses []struct {
+			Context     string `json:"context"`
+			Status      string `json:"status"`
+			TargetURL   string `json:"target_url"`
+			Description string `json:"description"`
+		} `json:"statuses"`
+	}
+	path := fmt.Sprintf("%s/commits/%s/status", repoPath(ref), url.PathEscape(headSHA))
+	if err := p.get(ctx, path, &combined); err != nil {
+		return nil, fmt.Errorf("get commit status: %w", err)
+	}
+	out := make([]forge.Check, 0, len(combined.Statuses))
+	for _, s := range combined.Statuses {
+		out = append(out, forge.Check{
+			Name:        s.Context,
+			Status:      commitStatus(s.Status),
+			Description: s.Description,
+			URL:         s.TargetURL,
+		})
+	}
+	return out, nil
+}
+
+func commitStatus(s string) forge.CheckStatus {
+	switch s {
+	case "success":
+		return forge.CheckSuccess
+	case "failure", "error":
+		return forge.CheckFailure
+	case "warning":
+		return forge.CheckNeutral
+	}
+	return forge.CheckPending
 }

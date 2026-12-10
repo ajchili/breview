@@ -86,9 +86,16 @@ func TestNavigationAndOpen(t *testing.T) {
 	if m.cursor != 1 {
 		t.Fatalf("cursor should clamp, got %d", m.cursor)
 	}
-	m, cmd := send(t, m, key("enter"))
+	_, cmd := send(t, m, key("enter"))
 	if cmd == nil {
-		t.Fatal("enter should return an open command")
+		t.Fatal("enter should return a command")
+	}
+	if om, ok := cmd().(OpenMsg); !ok || om.Summary.Ref.Repo != "o/b" {
+		t.Fatalf("enter should emit OpenMsg for o/b, got %#v", om)
+	}
+	m, cmd = send(t, m, key("o"))
+	if cmd == nil {
+		t.Fatal("o should return an open command")
 	}
 	m, _ = send(t, m, cmd())
 	if opened != "https://h/o/b" {

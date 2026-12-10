@@ -11,6 +11,8 @@ import (
 
 	"github.com/ajchili/breview/internal/auth"
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/tui"
 	tuiinbox "github.com/ajchili/breview/internal/tui/inbox"
 )
 
@@ -27,13 +29,14 @@ func (m memStore) Set(a, t string) error { m[a] = t; return nil }
 func (m memStore) Delete(a string) error { delete(m, a); return nil }
 
 type harness struct {
-	t       *testing.T
-	store   memStore
-	env     map[string]string
-	cfg     string
-	token   string
-	server  *httptest.Server
-	tuiOpts *tuiinbox.Options
+	t         *testing.T
+	store     memStore
+	env       map[string]string
+	cfg       string
+	token     string
+	server    *httptest.Server
+	tuiOpts   *tuiinbox.Options
+	providers map[string]forge.Provider
 }
 
 func newHarness(t *testing.T) *harness {
@@ -69,8 +72,9 @@ func (h *harness) run(args ...string) (string, string, error) {
 		Stdout:     &out,
 		Stderr:     &errb,
 		ReadToken:  func(string) (string, error) { return h.token, nil },
-		RunTUI: func(opts tuiinbox.Options) error {
-			h.tuiOpts = &opts
+		RunTUI: func(opts tui.Options) error {
+			h.tuiOpts = &opts.Inbox
+			h.providers = opts.Providers
 			return nil
 		},
 	}
@@ -216,6 +220,9 @@ func TestRootLaunchesTUIWithWorkingFetch(t *testing.T) {
 	}
 	if err := h.tuiOpts.SaveCache(snap); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := h.providers["home"]; !ok || len(h.providers) != 2 {
+		t.Errorf("providers = %v", h.providers)
 	}
 }
 

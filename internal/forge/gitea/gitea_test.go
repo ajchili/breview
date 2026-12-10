@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/forge"
 )
 
 func TestListReviewRequested(t *testing.T) {
@@ -72,5 +73,59 @@ func TestListReviewRequestedHTTPError(t *testing.T) {
 	_, err := New(acct, "bad", srv.Client()).ListReviewRequested(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGetChangeAndChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/team/app/pulls/4":
+			fmt.Fprint(w, `{"number":4,"title":"T","body":"b","state":"closed","merged":false,"draft":true,
+				"user":{"login":"alice"},"head":{"ref":"feat","sha":"h1"},"base":{"ref":"main","sha":"tip"},
+				"merge_base":"mb","labels":[{"name":"x"}],
+				"requested_reviewers":[{"login":"carol"}],"requested_reviewers_teams":[{"name":"devs"}]}`)
+		case "/api/v1/repos/team/app/pulls/4/reviews":
+			fmt.Fprint(w, `[{"user":{"login":"carol"},"state":"REQUEST_REVIEW"},
+				{"user":{"login":"bob"},"state":"REQUEST_CHANGES","submitted_at":"2026-12-01T00:00:00Z"},
+				{"user":{"login":"dan"},"state":"APPROVED","dismissed":true,"submitted_at":"2026-12-01T00:00:00Z"}]`)
+		case "/api/v1/repos/team/app/commits/h1/status":
+			fmt.Fprint(w, `{"statuses":[{"context":"ci / build","status":"success"},{"context":"ci / test","status":"warning"}]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	acct := config.Account{Name: "home", Kind: config.Gitea, Host: "h", APIURL: srv.URL + "/api/v1"}
+	p := New(acct, "tok", srv.Client())
+	ref := forge.ChangeRef{Account: "home", Kind: config.Gitea, Host: "h", Repo: "team/app", Number: 4}
+	c, err := p.GetChange(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.State != forge.StateClosed || !c.Draft || c.BaseSHA != "mb" || c.ChangedFiles != -1 || c.Labels[0] != "x" {
+		t.Errorf("change = %+v", c)
+	}
+	got := map[string]forge.ReviewState{}
+	for _, r := range c.Reviewers {
+		got[r.Name] = r.State
+	}
+	want := map[string]forge.ReviewState{"carol": forge.ReviewPending, "devs": forge.ReviewPending, "bob": forge.ReviewChangesRequested, "dan": forge.ReviewDismissed}
+	if len(got) != len(want) {
+		t.Fatalf("reviewers = %+v", c.Reviewers)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %s, want %s", k, got[k], v)
+		}
+	}
+
+	checks, err := p.GetChecks(context.Background(), ref, c.HeadSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checks) != 2 || checks[0].Status != forge.CheckSuccess || checks[1].Status != forge.CheckNeutral {
+		t.Errorf("checks = %+v", checks)
 	}
 }

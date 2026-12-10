@@ -22,6 +22,12 @@ func (f fakeProvider) Account() config.Account { return config.Account{Name: f.n
 func (f fakeProvider) ListReviewRequested(context.Context) ([]forge.ChangeSummary, error) {
 	return f.items, f.err
 }
+func (f fakeProvider) GetChange(context.Context, forge.ChangeRef) (*forge.Change, error) {
+	return nil, f.err
+}
+func (f fakeProvider) GetChecks(context.Context, forge.ChangeRef, string) ([]forge.Check, error) {
+	return nil, f.err
+}
 
 var t0 = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 

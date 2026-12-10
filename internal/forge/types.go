@@ -50,6 +50,10 @@ type Provider interface {
 	// ListReviewRequested returns open changes where the account's user is a
 	// requested reviewer.
 	ListReviewRequested(ctx context.Context) ([]ChangeSummary, error)
+	// GetChange returns full details, including reviewers and their states.
+	GetChange(ctx context.Context, ref ChangeRef) (*Change, error)
+	// GetChecks returns CI results for the change's head commit.
+	GetChecks(ctx context.Context, ref ChangeRef, headSHA string) ([]Check, error)
 }
 
 // MaxInboxItems caps how many changes one account contributes to the inbox.
@@ -67,5 +71,9 @@ type failed struct {
 
 func (f failed) Account() config.Account { return f.acct }
 func (f failed) ListReviewRequested(context.Context) ([]ChangeSummary, error) {
+	return nil, f.err
+}
+func (f failed) GetChange(context.Context, ChangeRef) (*Change, error) { return nil, f.err }
+func (f failed) GetChecks(context.Context, ChangeRef, string) ([]Check, error) {
 	return nil, f.err
 }

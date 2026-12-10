@@ -1,0 +1,116 @@
+// Package tui is the root Bubble Tea model. It routes between the inbox and
+// the detail view.
+package tui
+
+import (
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/tui/detail"
+	"github.com/ajchili/breview/internal/tui/inbox"
+)
+
+// Options configures the app.
+type Options struct {
+	Inbox inbox.Options
+	// Providers by account name, used to load change details.
+	Providers map[string]forge.Provider
+}
+
+// Model is the root model.
+type Model struct {
+	opts   Options
+	inbox  inbox.Model
+	detail *detail.Model
+	width  int
+	height int
+	dark   bool
+}
+
+// New creates the app.
+func New(opts Options) Model {
+	return Model{opts: opts, inbox: inbox.New(opts.Inbox), width: 80, height: 24, dark: true}
+}
+
+// Run starts the program on the terminal.
+func Run(opts Options) error {
+	_, err := tea.NewProgram(New(opts)).Run()
+	return err
+}
+
+// Init starts the inbox and asks the terminal for its background color so
+// markdown renders legibly on light and dark themes.
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(m.inbox.Init(), tea.RequestBackgroundColor)
+}
+
+// Update routes messages. Keys go to the active view; everything else goes to
+// both views, which ignore messages that aren't theirs (async results for the
+// inbox keep arriving while a detail view is open).
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		if m.detail != nil {
+			d, cmd := m.detail.Update(msg)
+			m.detail = &d
+			return m, cmd
+		}
+		return m.updateInbox(msg)
+
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		m.dark = msg.IsDark()
+
+	case inbox.OpenMsg:
+		p, ok := m.opts.Providers[msg.Summary.Ref.Account]
+		if !ok {
+			return m, nil
+		}
+		d := detail.New(detail.Options{
+			Summary:  msg.Summary,
+			Provider: p,
+			OpenURL:  m.opts.Inbox.OpenURL,
+			Now:      m.opts.Inbox.Now,
+			Width:    m.width,
+			Height:   m.height,
+			Dark:     m.dark,
+		})
+		m.detail = &d
+		return m, d.Init()
+
+	case detail.BackMsg:
+		m.detail = nil
+		return m, nil
+	}
+
+	var cmds []tea.Cmd
+	if m.detail != nil {
+		d, cmd := m.detail.Update(msg)
+		m.detail = &d
+		cmds = append(cmds, cmd)
+	}
+	m2, cmd := m.updateInbox(msg)
+	return m2, tea.Batch(append(cmds, cmd)...)
+}
+
+func (m Model) updateInbox(msg tea.Msg) (Model, tea.Cmd) {
+	im, cmd := m.inbox.Update(msg)
+	m.inbox = im.(inbox.Model)
+	return m, cmd
+}
+
+// View renders the active view.
+func (m Model) View() tea.View {
+	var v tea.View
+	if m.detail != nil {
+		v = tea.NewView(m.detail.View())
+	} else {
+		v = m.inbox.View()
+	}
+	v.AltScreen = true
+	return v
+}

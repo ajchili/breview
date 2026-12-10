@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/forge"
 )
 
 func TestListReviewRequested(t *testing.T) {
@@ -69,5 +70,65 @@ func TestRepoFromURL(t *testing.T) {
 	}
 	if _, err := repoFromURL("https://api.github.com/users/o"); err == nil {
 		t.Error("want error")
+	}
+}
+
+func TestGetChangeAndChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/repos/o/r/pulls/7":
+			fmt.Fprint(w, `{"number":7,"title":"T","body":"# Hi","state":"open","merged":false,"draft":false,
+				"user":{"login":"alice"},"html_url":"https://ghe/o/r/pull/7",
+				"head":{"ref":"feat","sha":"h1"},"base":{"ref":"main","sha":"b1"},
+				"labels":[{"name":"bug"}],"additions":10,"deletions":2,"changed_files":3,
+				"requested_reviewers":[{"login":"carol"}],"requested_teams":[{"slug":"core"}]}`)
+		case "/api/v3/repos/o/r/pulls/7/reviews":
+			fmt.Fprint(w, `[{"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-12-01T00:00:00Z"},
+				{"user":{"login":"me"},"state":"PENDING"}]`)
+		case "/api/v3/repos/o/r/commits/h1/check-runs":
+			fmt.Fprint(w, `{"total_count":3,"check_runs":[
+				{"name":"build","status":"completed","conclusion":"success","html_url":"u1"},
+				{"name":"test","status":"completed","conclusion":"failure","output":{"title":"2 failed"}},
+				{"name":"lint","status":"in_progress"}]}`)
+		case "/api/v3/repos/o/r/commits/h1/status":
+			fmt.Fprint(w, `{"state":"pending","statuses":[{"context":"ci/legacy","state":"error","description":"boom"}]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	acct := config.Account{Name: "ghe", Kind: config.GitHub, Host: "ghe", APIURL: srv.URL + "/api/v3"}
+	p, err := New(acct, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := forge.ChangeRef{Account: "ghe", Kind: config.GitHub, Host: "ghe", Repo: "o/r", Number: 7}
+	c, err := p.GetChange(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Body != "# Hi" || c.State != forge.StateOpen || c.SourceBranch != "feat" || c.HeadSHA != "h1" ||
+		c.Additions != 10 || c.ChangedFiles != 3 || len(c.Labels) != 1 {
+		t.Errorf("change = %+v", c)
+	}
+	if len(c.Reviewers) != 3 || c.Reviewers[0].Name != "carol" || !c.Reviewers[1].Team ||
+		c.Reviewers[2].Name != "bob" || c.Reviewers[2].State != forge.ReviewApproved {
+		t.Errorf("reviewers = %+v", c.Reviewers)
+	}
+
+	checks, err := p.GetChecks(context.Background(), ref, c.HeadSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]forge.CheckStatus{"build": forge.CheckSuccess, "test": forge.CheckFailure, "lint": forge.CheckRunning, "ci/legacy": forge.CheckFailure}
+	if len(checks) != len(want) {
+		t.Fatalf("checks = %+v", checks)
+	}
+	for _, ch := range checks {
+		if want[ch.Name] != ch.Status {
+			t.Errorf("%s = %s, want %s", ch.Name, ch.Status, want[ch.Name])
+		}
 	}
 }
