@@ -1,0 +1,206 @@
+// Package inbox fetches "review requested" changes across all accounts and
+// caches them on disk so the TUI can start instantly.
+package inbox
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/ajchili/breview/internal/forge"
+)
+
+// AccountResult is one account's slice of the inbox.
+type AccountResult struct {
+	Account string                `json:"account"`
+	Items   []forge.ChangeSummary `json:"items"`
+	// FetchedAt is when Items were last fetched successfully. Zero if never.
+	FetchedAt time.Time `json:"fetched_at"`
+	// Err is the most recent fetch error. Items may still hold older data.
+	Err string `json:"err,omitempty"`
+}
+
+// Snapshot is the whole inbox at a point in time.
+type Snapshot struct {
+	Results []AccountResult `json:"results"`
+}
+
+// Fetch queries all providers concurrently. Results keep the providers'
+// order. A failing account records its error without affecting the others.
+func Fetch(ctx context.Context, provs []forge.Provider, now func() time.Time) Snapshot {
+	if now == nil {
+		now = time.Now
+	}
+	results := make([]AccountResult, len(provs))
+	var wg sync.WaitGroup
+	for i, p := range provs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := AccountResult{Account: p.Account().Name}
+			items, err := p.ListReviewRequested(ctx)
+			if err != nil {
+				r.Err = err.Error()
+			} else {
+				r.Items = items
+				r.FetchedAt = now()
+			}
+			results[i] = r
+		}()
+	}
+	wg.Wait()
+	return Snapshot{Results: results}
+}
+
+// Merge combines a fresh fetch with the previous snapshot. For accounts whose
+// fetch failed, the previous items and timestamp are kept (marked with the
+// new error), so a flaky host doesn't empty its part of the inbox. Accounts
+// absent from next (e.g. removed from config) are dropped.
+func Merge(prev, next Snapshot) Snapshot {
+	old := map[string]AccountResult{}
+	for _, r := range prev.Results {
+		old[r.Account] = r
+	}
+	out := Snapshot{Results: make([]AccountResult, len(next.Results))}
+	for i, r := range next.Results {
+		if r.Err != "" {
+			if o, ok := old[r.Account]; ok {
+				r.Items, r.FetchedAt = o.Items, o.FetchedAt
+			}
+		}
+		out.Results[i] = r
+	}
+	return out
+}
+
+// SortMode orders the flattened inbox.
+type SortMode int
+
+// Sort modes, cycled in this order by the TUI.
+const (
+	SortUpdated SortMode = iota
+	SortRepo
+	SortAccount
+)
+
+func (s SortMode) String() string {
+	switch s {
+	case SortRepo:
+		return "repo"
+	case SortAccount:
+		return "account"
+	}
+	return "updated"
+}
+
+// Next returns the following sort mode, wrapping around.
+func (s SortMode) Next() SortMode { return (s + 1) % 3 }
+
+// Items flattens the snapshot into one sorted list.
+func (s Snapshot) Items(mode SortMode) []forge.ChangeSummary {
+	var all []forge.ChangeSummary
+	for _, r := range s.Results {
+		all = append(all, r.Items...)
+	}
+	byUpdated := func(a, b forge.ChangeSummary) int { return b.UpdatedAt.Compare(a.UpdatedAt) }
+	slices.SortStableFunc(all, func(a, b forge.ChangeSummary) int {
+		switch mode {
+		case SortRepo:
+			return cmp.Or(cmp.Compare(a.Ref.RepoKey(), b.Ref.RepoKey()), cmp.Compare(b.Ref.Number, a.Ref.Number))
+		case SortAccount:
+			return cmp.Or(cmp.Compare(a.Ref.Account, b.Ref.Account), byUpdated(a, b))
+		}
+		return byUpdated(a, b)
+	})
+	return all
+}
+
+// Errors returns "account: error" for each failing account.
+func (s Snapshot) Errors() []string {
+	var out []string
+	for _, r := range s.Results {
+		if r.Err != "" {
+			out = append(out, r.Account+": "+r.Err)
+		}
+	}
+	return out
+}
+
+// OldestFetch returns the earliest successful fetch time across accounts, or
+// zero if any account has never been fetched.
+func (s Snapshot) OldestFetch() time.Time {
+	var oldest time.Time
+	for i, r := range s.Results {
+		if r.FetchedAt.IsZero() {
+			return time.Time{}
+		}
+		if i == 0 || r.FetchedAt.Before(oldest) {
+			oldest = r.FetchedAt
+		}
+	}
+	return oldest
+}
+
+// DefaultCachePath returns $XDG_CACHE_HOME/breview/inbox.json, falling back
+// to ~/.cache/breview/inbox.json.
+func DefaultCachePath() (string, error) {
+	dir := os.Getenv("XDG_CACHE_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".cache")
+	}
+	return filepath.Join(dir, "breview", "inbox.json"), nil
+}
+
+const cacheVersion = 1
+
+type cacheFile struct {
+	Version  int      `json:"version"`
+	Snapshot Snapshot `json:"snapshot"`
+}
+
+// LoadCache reads the cached snapshot. A missing, unreadable or outdated
+// cache yields an empty snapshot and no error; the cache is disposable.
+func LoadCache(path string) Snapshot {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Snapshot{}
+	}
+	var f cacheFile
+	if json.Unmarshal(data, &f) != nil || f.Version != cacheVersion {
+		return Snapshot{}
+	}
+	return f.Snapshot
+}
+
+// SaveCache writes the snapshot atomically.
+func SaveCache(path string, s Snapshot) error {
+	data, err := json.Marshal(cacheFile{Version: cacheVersion, Snapshot: s})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create cache dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".inbox-*.json")
+	if err != nil {
+		return fmt.Errorf("write cache: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		return fmt.Errorf("write cache: %w", err)
+	}
+	return os.Rename(tmp.Name(), path)
+}

@@ -1,0 +1,71 @@
+package forge
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/ajchili/breview/internal/config"
+)
+
+// ChangeRef identifies one pull/merge request on one account.
+type ChangeRef struct {
+	Account string      `json:"account"`
+	Kind    config.Kind `json:"kind"`
+	Host    string      `json:"host"`
+	// Repo is "owner/repo", or the full project path on GitLab
+	// ("group/subgroup/project").
+	Repo   string `json:"repo"`
+	Number int64  `json:"number"`
+}
+
+// RepoKey is "<host>/<repo>", the key used for per-repo config.
+func (r ChangeRef) RepoKey() string { return r.Host + "/" + r.Repo }
+
+// String renders the forge-native short form: owner/repo#12, or group/proj!12
+// on GitLab.
+func (r ChangeRef) String() string {
+	sep := "#"
+	if r.Kind == config.GitLab {
+		sep = "!"
+	}
+	return fmt.Sprintf("%s%s%d", r.Repo, sep, r.Number)
+}
+
+// ChangeSummary is a pull/merge request as shown in the inbox.
+type ChangeSummary struct {
+	Ref       ChangeRef `json:"ref"`
+	Title     string    `json:"title"`
+	Author    string    `json:"author"`
+	URL       string    `json:"url"`
+	Draft     bool      `json:"draft,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Provider is the per-account interface to a forge. It grows with each
+// milestone (details, diffs, reviews).
+type Provider interface {
+	Account() config.Account
+	// ListReviewRequested returns open changes where the account's user is a
+	// requested reviewer.
+	ListReviewRequested(ctx context.Context) ([]ChangeSummary, error)
+}
+
+// MaxInboxItems caps how many changes one account contributes to the inbox.
+const MaxInboxItems = 300
+
+// Failed returns a Provider whose every call fails with err. It lets an
+// account with, say, a missing token show its error in the inbox instead of
+// blocking the others.
+func Failed(acct config.Account, err error) Provider { return failed{acct, err} }
+
+type failed struct {
+	acct config.Account
+	err  error
+}
+
+func (f failed) Account() config.Account { return f.acct }
+func (f failed) ListReviewRequested(context.Context) ([]ChangeSummary, error) {
+	return nil, f.err
+}

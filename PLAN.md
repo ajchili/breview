@@ -45,7 +45,8 @@ internal/
     gitea/
   diff/                 unified diff parser → normalized hunks/lines
   gitlocal/             cached bare clones, PR ref fetching, git diff
-  cache/                on-disk inbox/detail cache
+  inbox/                concurrent cross-account fetch, merge, on-disk cache
+  browser/              open URLs in the default browser
   drafts/               local pending-review store (draft comments per PR)
   tui/
     app.go              root model, routing between views
@@ -212,10 +213,15 @@ accounts:
 - CI: lint (`golangci-lint`), tests, release builds (`goreleaser`)
 - Token check uses a small `net/http` call to each forge's `/user` endpoint (`internal/forge/whoami.go`). The forge SDKs come in with M1's `Provider` implementations.
 
-**M1 — Inbox**
+**M1 — Inbox** ✅
 - `ListReviewRequested` for all three providers
 - Fetch from all accounts concurrently, with an error shown per account (one broken account doesn't break the inbox)
 - Inbox view: grouped or sortable by account/repo/age, refresh key, cache-first startup
+- Notes:
+  - Gitea's inbox query calls the REST API directly, because the Go SDK (v0.25) has no `review_requested` filter.
+  - If an account fails to refresh, its previously cached items stay visible with the error shown.
+  - Each account is capped at 300 items.
+  - Until M2, `enter` opens the PR in the browser.
 
 **M2 — Detail view**
 - Description (Glamour), state, author, reviewers and their review state, labels

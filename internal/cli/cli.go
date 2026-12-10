@@ -3,6 +3,8 @@ package cli
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,11 +12,16 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
 	"github.com/ajchili/breview/internal/auth"
+	"github.com/ajchili/breview/internal/browser"
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/forge/providers"
+	"github.com/ajchili/breview/internal/inbox"
+	tuiinbox "github.com/ajchili/breview/internal/tui/inbox"
 )
 
 // Deps are the side-effecting pieces commands use, injectable for tests.
@@ -28,6 +35,8 @@ type Deps struct {
 	// ReadToken prompts for and returns a token. nil uses the terminal
 	// (hidden input) or reads stdin when it is not a terminal.
 	ReadToken func(prompt string) (string, error)
+	// RunTUI runs the interactive inbox.
+	RunTUI func(tuiinbox.Options) error
 }
 
 // DefaultDeps returns production dependencies.
@@ -39,6 +48,7 @@ func DefaultDeps() Deps {
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
+		RunTUI:     runTUI,
 	}
 }
 
@@ -100,8 +110,26 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "No accounts configured. Add one with:\n\n  breview auth add <name> --kind github|gitlab|gitea --host <host>")
 		return nil
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%d account(s) configured. The review inbox TUI is not built yet.\n", len(c.Accounts))
-	return nil
+	if a.deps.RunTUI == nil {
+		return errors.New("TUI not available")
+	}
+	cachePath, err := inbox.DefaultCachePath()
+	if err != nil {
+		return err
+	}
+	provs := providers.ForAccounts(c.Accounts, a.resolver(), a.deps.HTTPClient)
+	return a.deps.RunTUI(tuiinbox.Options{
+		Initial:   inbox.LoadCache(cachePath),
+		Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
+		SaveCache: func(s inbox.Snapshot) error { return inbox.SaveCache(cachePath, s) },
+		OpenURL:   browser.Open,
+	})
+}
+
+// runTUI starts the Bubble Tea program on the terminal.
+func runTUI(opts tuiinbox.Options) error {
+	_, err := tea.NewProgram(tuiinbox.New(opts)).Run()
+	return err
 }
 
 func (a *app) readTokenDefault(prompt string) (string, error) {

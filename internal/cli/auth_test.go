@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ajchili/breview/internal/auth"
 	"github.com/ajchili/breview/internal/config"
+	tuiinbox "github.com/ajchili/breview/internal/tui/inbox"
 )
 
 type memStore map[string]string
@@ -25,12 +27,13 @@ func (m memStore) Set(a, t string) error { m[a] = t; return nil }
 func (m memStore) Delete(a string) error { delete(m, a); return nil }
 
 type harness struct {
-	t      *testing.T
-	store  memStore
-	env    map[string]string
-	cfg    string
-	token  string
-	server *httptest.Server
+	t       *testing.T
+	store   memStore
+	env     map[string]string
+	cfg     string
+	token   string
+	server  *httptest.Server
+	tuiOpts *tuiinbox.Options
 }
 
 func newHarness(t *testing.T) *harness {
@@ -44,6 +47,10 @@ func newHarness(t *testing.T) *harness {
 	h.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token good" {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/repos/issues/search" {
+			w.Write([]byte(`[{"number":4,"title":"Hello","repository":{"full_name":"team/app"},"user":{"login":"bob"}}]`))
 			return
 		}
 		w.Write([]byte(`{"login":"kirin"}`))
@@ -62,6 +69,10 @@ func (h *harness) run(args ...string) (string, string, error) {
 		Stdout:     &out,
 		Stderr:     &errb,
 		ReadToken:  func(string) (string, error) { return h.token, nil },
+		RunTUI: func(opts tuiinbox.Options) error {
+			h.tuiOpts = &opts
+			return nil
+		},
 	}
 	cmd := NewRootCmd(deps)
 	cmd.SetArgs(append([]string{"--config", h.cfg}, args...))
@@ -177,6 +188,34 @@ func TestAuthRemove(t *testing.T) {
 	}
 	if _, _, err := h.run("auth", "remove", "a"); err == nil {
 		t.Errorf("removing a missing account should fail")
+	}
+}
+
+func TestRootLaunchesTUIWithWorkingFetch(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	h := newHarness(t)
+	h.addGitea("home")
+	h.addGitea("broken")
+	delete(h.store, "broken") // no token → per-account error, not a crash
+
+	if _, _, err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	if h.tuiOpts == nil {
+		t.Fatal("TUI not launched")
+	}
+	snap := h.tuiOpts.Fetch(context.Background())
+	if len(snap.Results) != 2 {
+		t.Fatalf("results = %+v", snap.Results)
+	}
+	if items := snap.Results[0].Items; len(items) != 1 || items[0].Ref.String() != "team/app#4" {
+		t.Errorf("home items = %+v (err %q)", items, snap.Results[0].Err)
+	}
+	if !strings.Contains(snap.Results[1].Err, "no token") {
+		t.Errorf("broken err = %q", snap.Results[1].Err)
+	}
+	if err := h.tuiOpts.SaveCache(snap); err != nil {
+		t.Fatal(err)
 	}
 }
 
