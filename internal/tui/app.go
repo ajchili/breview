@@ -25,6 +25,8 @@ type Options struct {
 	Viewed *state.Viewed
 	// Local computes diffs with git when a forge's API can't. Optional.
 	Local diffview.LocalDiffer
+	// Drafts stores pending reviews. Optional; nil disables commenting.
+	Drafts *state.Drafts
 }
 
 // Model is the root model.
@@ -119,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		d := diffview.New(diffview.Options{
 			Summary:  msg.Summary,
+			Change:   msg.Change,
 			Provider: p,
 			Collapse: patterns,
 			OpenURL:  m.opts.Inbox.OpenURL,
@@ -130,6 +133,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
 			Local:    m.opts.Local,
+			Drafts:   m.opts.Drafts,
 		})
 		m.diff = &d
 		return m, d.Init()

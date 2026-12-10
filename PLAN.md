@@ -252,8 +252,8 @@ accounts:
   - Gitea threads are built by grouping review comments that share a path, side and line. Gitea's API has no explicit thread ID.
 
 **M4 — Draft reviews and submit**
-- Local draft store and the pending-comment display in the diff view
-- Draft inline comments (old or new side), replies to existing threads, and a general summary
+- [x] Local draft store and the pending-comment display in the diff view (`✎ pending` under the line, `✎ N` file badges, "N pending" in the header)
+- [x] Draft inline comments (old or new side) with `c`, replies with `r`, `e` edit, `D` delete · [ ] general summary (in the submit dialog)
 - Line-range selection, multi-line comments, suggested changes
 - Composer: inline text area, `ctrl+e` to open `$EDITOR`, `ctrl+p` for markdown preview
 - Resolving / unresolving threads (applied immediately)

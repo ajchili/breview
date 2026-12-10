@@ -23,8 +23,12 @@ import (
 // BackMsg asks the parent to return to the inbox.
 type BackMsg struct{}
 
-// OpenDiffMsg asks the parent to show the change's diff.
-type OpenDiffMsg struct{ Summary forge.ChangeSummary }
+// OpenDiffMsg asks the parent to show the change's diff. Change is nil if
+// it hasn't loaded.
+type OpenDiffMsg struct {
+	Summary forge.ChangeSummary
+	Change  *forge.Change
+}
 
 // Options configures the detail view.
 type Options struct {
@@ -181,8 +185,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.allChecks = !m.allChecks
 		m.rebuild()
 	case "d", "enter", "l", "right":
-		s := m.opts.Summary
-		return m, func() tea.Msg { return OpenDiffMsg{s} }
+		s, c := m.opts.Summary, m.change
+		return m, func() tea.Msg { return OpenDiffMsg{s, c} }
 	}
 	return m, nil
 }

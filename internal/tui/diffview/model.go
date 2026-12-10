@@ -31,7 +31,9 @@ type BackMsg struct{}
 
 // Options configures the view.
 type Options struct {
-	Summary  forge.ChangeSummary
+	Summary forge.ChangeSummary
+	// Change is the loaded change (head SHA etc.). Optional.
+	Change   *forge.Change
 	Provider forge.Provider
 	// Collapse holds the gitignore-style patterns of files to collapse.
 	Collapse []string
@@ -52,6 +54,9 @@ type Options struct {
 	Viewed *state.Viewed
 	// Local computes diffs with git when the API can't. Optional.
 	Local LocalDiffer
+	// Drafts stores pending review comments. Optional; nil disables
+	// commenting.
+	Drafts *state.Drafts
 }
 
 type rowKind int
@@ -63,6 +68,7 @@ const (
 	rowPair // side-by-side: li on the left (old), li2 on the right (new); -1 = blank
 	rowNote
 	rowThread
+	rowDraft // one display line of a pending draft comment
 )
 
 type row struct {
@@ -74,6 +80,7 @@ type row struct {
 	line   diff.Line
 	text   string // hunk header, note, or one display line of a thread
 	thread int    // index into Model.threads for rowThread
+	draft  int    // index into Model.review.Drafts for rowDraft
 }
 
 // Model is the diff view.
@@ -89,6 +96,10 @@ type Model struct {
 	rows      []row
 
 	remoteViewed map[string]bool // the forge's viewed state, once loaded
+
+	review    state.Pending // local draft review
+	draftsErr error         // drafts couldn't be read: commenting disabled
+	composer  *composer     // open comment editor, if any
 
 	threads     []forge.Thread
 	threadsErr  error
@@ -134,7 +145,7 @@ func New(opts Options) Model {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return Model{
+	m := Model{
 		opts:     opts,
 		hl:       highlight.New(opts.Dark),
 		hlCache:  map[[3]int]string{},
@@ -146,6 +157,8 @@ func New(opts Options) Model {
 		split:    opts.Split,
 		loading:  true,
 	}
+	m.loadDrafts()
+	return m
 }
 
 // Init starts loading the diff and its comment threads.
@@ -166,9 +179,25 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	if _, isKey := msg.(tea.KeyPressMsg); !isKey && m.composer != nil {
+		// Cursor blinks and the like; keys are handled below.
+		var cmd tea.Cmd
+		m.composer.ta, cmd = m.composer.ta.Update(msg)
+		if cmd != nil {
+			m2, cmd2 := m.update(msg)
+			return m2, tea.Batch(cmd, cmd2)
+		}
+	}
+	return m.update(msg)
+}
+
+func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.composer != nil {
+			m.composer.ta.SetWidth(max(20, m.width-2))
+		}
 		m.rebuildKeepingCursor() // thread text wraps to the width
 	case threadsMsg:
 		if msg.seq != m.seq {
@@ -218,6 +247,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.status = msg.err.Error()
 		}
 	case tea.KeyPressMsg:
+		if m.composer != nil {
+			return m.handleComposerKey(msg)
+		}
 		if m.prompting {
 			return m.handleSearchInput(msg)
 		}
@@ -329,6 +361,10 @@ func (m *Model) rebuild() {
 				m.appendThread(fi, ti)
 			}
 		}
+		draftsAt, unplacedDrafts := m.draftAnchors(fi)
+		for _, di := range unplacedDrafts {
+			m.appendDraft(fi, di)
+		}
 		note := func(s string) { m.rows = append(m.rows, row{kind: rowNote, file: fi, text: s}) }
 		switch {
 		case f.Binary:
@@ -345,7 +381,7 @@ func (m *Model) rebuild() {
 				text: fmt.Sprintf("@@ -%d,%d +%d,%d @@ %s", h.OldStart, h.OldLines, h.NewStart, h.NewLines, h.Section)})
 			// Threads follow the row showing their line.
 			threadsAfter := func(lis ...int) {
-				done := map[int]bool{}
+				done, doneDraft := map[int]bool{}, map[int]bool{}
 				for _, li := range lis {
 					if li < 0 {
 						continue
@@ -355,6 +391,20 @@ func (m *Model) rebuild() {
 							if !done[ti] {
 								done[ti] = true
 								m.appendThread(fi, ti)
+							}
+						}
+					}
+				}
+				// Then drafts on the same line(s), below existing discussion.
+				for _, li := range lis {
+					if li < 0 {
+						continue
+					}
+					for _, a := range lineAnchors(h.Lines[li]) {
+						for _, di := range draftsAt[a] {
+							if !doneDraft[di] {
+								doneDraft[di] = true
+								m.appendDraft(fi, di)
 							}
 						}
 					}
@@ -382,6 +432,9 @@ const threadIndent = 11 // aligns thread boxes with the code column
 func (m *Model) appendThread(fi, ti int) {
 	for _, text := range m.threadLines(ti) {
 		m.rows = append(m.rows, row{kind: rowThread, file: fi, thread: ti, text: text})
+	}
+	for _, di := range m.replyDrafts(m.threads[ti].ID) {
+		m.appendDraft(fi, di)
 	}
 }
 
@@ -579,6 +632,14 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		} else {
 			m.jumpThread(-1)
 		}
+	case "c":
+		return m, m.startComment(false)
+	case "r":
+		return m, m.startComment(true)
+	case "e":
+		return m, m.editDraft()
+	case "D":
+		m.deleteDraft()
 	case "t":
 		m.showTree = !m.showTree
 		m.rebuildKeepingCursor() // the layout may switch with the pane width
@@ -703,7 +764,13 @@ func (m *Model) jumpToGroup() {
 
 const headerRows, footerRows = 2, 1
 
-func (m Model) bodyRows() int { return max(1, m.height-headerRows-footerRows) }
+func (m Model) bodyRows() int {
+	h := m.height - headerRows - footerRows
+	if m.composer != nil {
+		h -= composerRows
+	}
+	return max(1, h)
+}
 
 func (m Model) groupCount() (total, collapsed int) {
 	for i := range m.files {
@@ -743,6 +810,9 @@ func (m Model) View() string {
 	if total > 0 {
 		info += style.Dim(fmt.Sprintf(" · %d collapsed", collapsed))
 	}
+	if n := len(m.review.Drafts); n > 0 {
+		info += style.Dim(" · ") + draftStyle.Render(fmt.Sprintf("%d pending", n))
+	}
 	avail := max(10, m.width-lipgloss.Width(info)-1)
 	if lipgloss.Width(head) > avail {
 		head = ansi.Truncate(head, avail, "…")
@@ -769,8 +839,13 @@ func (m Model) View() string {
 		}
 		b.WriteString("\n")
 	}
+	if m.composer != nil {
+		for _, l := range m.renderComposer() {
+			b.WriteString(ansi.Truncate(l, m.width, "") + "\n")
+		}
+	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · n/N comment · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · c comment · r reply · n/N thread · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"
@@ -911,6 +986,9 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		if n := len(m.fileThreads[r.file]); n > 0 {
 			tag += fmt.Sprintf("  💬 %d", n)
 		}
+		if n := m.fileDraftCount(r.file); n > 0 {
+			tag += fmt.Sprintf("  ✎ %d", n)
+		}
 		switch {
 		case m.viewed[r.file]:
 			tag += "  ✓ viewed"
@@ -967,6 +1045,8 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		}
 	case rowPair:
 		return m.renderPair(r, w, selected)
+	case rowDraft:
+		return m.renderDraftRow(r, w, selected)
 	case rowThread:
 		plain = strings.Repeat(" ", threadIndent) + "┃ " + r.text
 		bar := threadStyle.Render("┃ ")

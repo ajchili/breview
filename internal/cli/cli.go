@@ -132,10 +132,15 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		viewed = nil // marks then last only for the session
 	}
+	drafts, err := state.NewDrafts()
+	if err != nil {
+		drafts = nil // commenting disabled rather than losing work
+	}
 	opts := tui.Options{
 		Providers:        byName,
 		CollapsePatterns: c.CollapsePatterns,
 		Viewed:           viewed,
+		Drafts:           drafts,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },

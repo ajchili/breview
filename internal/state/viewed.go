@@ -1,5 +1,5 @@
 // Package state persists per-user review state that isn't stored on the
-// forge: which files have been viewed (and, later, draft comments).
+// forge: which files have been viewed, and draft review comments.
 //
 // It lives under $XDG_DATA_HOME/breview, not the cache directory: this is
 // user work and must survive clearing the cache.
@@ -50,11 +50,14 @@ func NewViewed() (*Viewed, error) {
 	return &Viewed{Dir: filepath.Join(d, "viewed")}, nil
 }
 
-func (v *Viewed) path(ref forge.ChangeRef) string {
-	// Repo paths contain slashes (GitLab subgroups); keep them as
-	// directories but neutralise anything that could escape the root.
+func (v *Viewed) path(ref forge.ChangeRef) string { return refPath(v.Dir, ref) }
+
+// refPath is <dir>/<account>/<repo>/<number>.json. Repo paths contain
+// slashes (GitLab subgroups); they stay directories, but anything that
+// could escape dir is neutralised.
+func refPath(dir string, ref forge.ChangeRef) string {
 	repo := strings.ReplaceAll(ref.Repo, "..", "_")
-	return filepath.Join(v.Dir, safe(ref.Account), filepath.FromSlash(repo), strconv.FormatInt(ref.Number, 10)+".json")
+	return filepath.Join(dir, safe(ref.Account), filepath.FromSlash(repo), strconv.FormatInt(ref.Number, 10)+".json")
 }
 
 func safe(s string) string {
@@ -76,14 +79,18 @@ func (v *Viewed) Load(ref forge.ChangeRef) map[string]string {
 // Save writes path → fingerprint for the change, removing the file when
 // nothing is marked.
 func (v *Viewed) Save(ref forge.ChangeRef, marks map[string]string) error {
-	p := v.path(ref)
-	if len(marks) == 0 {
+	return writeJSON(v.path(ref), marks, len(marks) == 0)
+}
+
+// writeJSON atomically writes v to p (0600), or removes p when empty.
+func writeJSON(p string, v any, empty bool) error {
+	if empty {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	data, err := json.MarshalIndent(marks, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
