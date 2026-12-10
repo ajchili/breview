@@ -261,6 +261,8 @@ accounts:
 - [x] `SubmitReview` for GitHub and Gitea (one call, then replies), and for GitLab (draft notes, then bulk publish with `reviewer_state`, then approve; created draft notes are rolled back if one fails)
 - [x] Stale-head warning (confirm to submit against the drafting commit) and retry after partial failure (failed drafts kept and marked)
 
+- Verified against real servers: GitHub review flow (drafting, submitting) on 2026-12-10. Still to check for real: GitLab (draft notes, `reviewer_state`, approve) and Gitea (replies, resolve).
+
 **M5 — Polish**
 - [x] Keybinding help overlay (`?` in the diff view; the footer lists only common keys) · [ ] configurable theme
 - Handling rate limits, backoff, and token expiry
