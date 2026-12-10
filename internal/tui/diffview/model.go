@@ -45,6 +45,8 @@ type Options struct {
 	Profile colorprofile.Profile
 	// Now returns the current time (for comment ages). Optional.
 	Now func() time.Time
+	// Split starts in the side-by-side layout.
+	Split bool
 	// Viewed stores files marked viewed. Optional; nil keeps marks in
 	// memory only.
 	Viewed *state.Viewed
@@ -56,6 +58,7 @@ const (
 	rowFile rowKind = iota
 	rowHunk
 	rowLine
+	rowPair // side-by-side: li on the left (old), li2 on the right (new); -1 = blank
 	rowNote
 	rowThread
 )
@@ -65,6 +68,7 @@ type row struct {
 	file   int // index into Model.files
 	hunk   int
 	li     int // line index within the hunk
+	li2    int // rowPair: right-hand line index
 	line   diff.Line
 	text   string // hunk header, note, or one display line of a thread
 	thread int    // index into Model.threads for rowThread
@@ -95,6 +99,7 @@ type Model struct {
 	cursor, offset int
 	width, height  int
 	showTree       bool
+	split          bool   // side-by-side layout chosen (see splitActive)
 	pending        string // first key of a two-key binding (]f, za, gg…)
 	loading        bool
 	err            error
@@ -131,6 +136,7 @@ func New(opts Options) Model {
 		width:    max(opts.Width, 20),
 		height:   max(opts.Height, 5),
 		showTree: true,
+		split:    opts.Split,
 		loading:  true,
 	}
 }
@@ -253,7 +259,7 @@ func (m *Model) rebuildKeepingCursor() {
 	prev := m.rows[min(m.cursor, len(m.rows)-1)]
 	m.rebuild()
 	for i, r := range m.rows {
-		if r.file == prev.file && r.kind == prev.kind && r.hunk == prev.hunk && r.li == prev.li && r.thread == prev.thread {
+		if sameSpot(prev, r) {
 			m.cursor = i
 			break
 		}
@@ -319,17 +325,33 @@ func (m *Model) rebuild() {
 		for hi, h := range f.Hunks {
 			m.rows = append(m.rows, row{kind: rowHunk, file: fi, hunk: hi,
 				text: fmt.Sprintf("@@ -%d,%d +%d,%d @@ %s", h.OldStart, h.OldLines, h.NewStart, h.NewLines, h.Section)})
-			for li, l := range h.Lines {
-				m.rows = append(m.rows, row{kind: rowLine, file: fi, hunk: hi, li: li, line: l})
+			// Threads follow the row showing their line.
+			threadsAfter := func(lis ...int) {
 				done := map[int]bool{}
-				for _, a := range lineAnchors(l) {
-					for _, ti := range atLine[a] {
-						if !done[ti] {
-							done[ti] = true
-							m.appendThread(fi, ti)
+				for _, li := range lis {
+					if li < 0 {
+						continue
+					}
+					for _, a := range lineAnchors(h.Lines[li]) {
+						for _, ti := range atLine[a] {
+							if !done[ti] {
+								done[ti] = true
+								m.appendThread(fi, ti)
+							}
 						}
 					}
 				}
+			}
+			if m.splitActive() {
+				for _, p := range pairLines(h.Lines) {
+					m.rows = append(m.rows, row{kind: rowPair, file: fi, hunk: hi, li: p[0], li2: p[1]})
+					threadsAfter(p[0], p[1])
+				}
+				continue
+			}
+			for li, l := range h.Lines {
+				m.rows = append(m.rows, row{kind: rowLine, file: fi, hunk: hi, li: li, line: l})
+				threadsAfter(li)
 			}
 		}
 	}
@@ -521,6 +543,9 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		m.jumpThread(-1)
 	case "t":
 		m.showTree = !m.showTree
+		m.rebuildKeepingCursor() // the layout may switch with the pane width
+	case "s":
+		m.toggleSplit()
 	case "m":
 		cmd := m.toggleViewed()
 		return m, cmd
@@ -705,7 +730,7 @@ func (m Model) View() string {
 		b.WriteString("\n")
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · m viewed · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
 	if m.status != "" {
 		footer = m.status
 	}
@@ -877,12 +902,7 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		text := strings.ReplaceAll(l.Text, "\t", "    ")
 		gutter := fmt.Sprintf("%4s %4s ", oldN, newN)
 		plain = gutter + mark + text
-		key := [3]int{r.file, r.hunk, r.li}
-		code, ok := m.hlCache[key]
-		if !ok {
-			code = m.hl.Line(f.Path(), text, m.lineBG(l.Kind))
-			m.hlCache[key] = code
-		}
+		code := m.highlighted(r.file, r.hunk, r.li, text)
 		markStyle := lipgloss.NewStyle()
 		switch l.Kind {
 		case diff.Add:
@@ -900,6 +920,8 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 				styled += lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", fill))
 			}
 		}
+	case rowPair:
+		return m.renderPair(r, w, selected)
 	case rowThread:
 		plain = strings.Repeat(" ", threadIndent) + "┃ " + r.text
 		bar := threadStyle.Render("┃ ")

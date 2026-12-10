@@ -237,7 +237,7 @@ accounts:
 **M3 — Diff view** (in progress)
 - [x] Unified diff parser (full `git diff` and per-file hunks), file tree, scrollable diff
 - [x] Syntax highlighting (Chroma, GitHub light/dark colors) with tinted add/remove backgrounds
-- [x] Unified layout · [ ] side-by-side toggle
+- [x] Unified layout · [x] side-by-side toggle (`s`; needs a 100-column diff pane, `t` hides the tree to make room; the choice carries over to the next diff)
 - [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`) · [ ] search (`/`)
 - [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
 - [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
@@ -246,6 +246,7 @@ accounts:
 - Notes:
   - Open the diff with `d` or `enter` on the detail page.
   - Files the forge won't return a diff for (too large) show a note pointing to `o`. The local clone path will fix that.
+  - In side-by-side, a removed run is paired row by row with the added lines after it. M4 commenting there needs a side picker (`h`/`l`) for rows that have both.
   - Gitea threads are built by grouping review comments that share a path, side and line. Gitea's API has no explicit thread ID.
 
 **M4 — Draft reviews and submit**

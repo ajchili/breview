@@ -34,6 +34,8 @@ type Model struct {
 	width  int
 	height int
 	dark   bool
+	// split is the diff layout last chosen.
+	split bool
 	// profile is the terminal's color support, reported at startup.
 	profile colorprofile.Profile
 }
@@ -122,6 +124,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Height:   m.height,
 			Dark:     m.dark,
 			Profile:  m.profile,
+			Split:    m.split,
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
 		})
@@ -129,6 +132,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, d.Init()
 
 	case diffview.BackMsg:
+		if m.diff != nil {
+			m.split = m.diff.Split() // remember the layout for the next diff
+		}
 		m.diff = nil
 		return m, nil
 	}
