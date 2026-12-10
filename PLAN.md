@@ -28,13 +28,15 @@ A terminal UI for reviewing pull/merge requests across **GitHub**, **GitLab**, a
   - `code.gitea.io/sdk/gitea`
 - **Keyring:** `github.com/zalando/go-keyring` (macOS Keychain, Windows Credential Manager, Linux Secret Service)
 - **CLI and config:** `cobra` for subcommands, YAML config at `$XDG_CONFIG_HOME/breview/config.yaml`
+- **Toolchain:** pinned in `mise.toml` (Go, golangci-lint, goreleaser), used locally and in CI via `jdx/mise-action`
 - **Cache:** JSON files under `$XDG_CACHE_HOME/breview/` to start. Move to SQLite (`modernc.org/sqlite`, pure Go) only if needed.
 
 ## Architecture
 
 ```
-cmd/breview/            main + cobra commands (tui, auth add/list/remove)
+cmd/breview/            main entry point
 internal/
+  cli/                  cobra commands (root/TUI launch, auth add/list/remove)
   config/               load and validate config.yaml, account definitions
   auth/                 keyring get/set, env-var fallback for headless systems
   forge/                provider interface + normalized domain types
@@ -205,9 +207,10 @@ accounts:
 
 ## Milestones
 
-**M0 — Scaffolding**
+**M0 — Scaffolding** ✅
 - Go module, cobra commands, config loading, keyring auth, `auth add/list/remove`
 - CI: lint (`golangci-lint`), tests, release builds (`goreleaser`)
+- Token check uses a small `net/http` call to each forge's `/user` endpoint (`internal/forge/whoami.go`). The forge SDKs come in with M1's `Provider` implementations.
 
 **M1 — Inbox**
 - `ListReviewRequested` for all three providers

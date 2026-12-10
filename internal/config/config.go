@@ -1,0 +1,257 @@
+// Package config loads, validates and saves breview's YAML configuration.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Kind identifies a forge type.
+type Kind string
+
+// Supported forge kinds.
+const (
+	GitHub Kind = "github"
+	GitLab Kind = "gitlab"
+	Gitea  Kind = "gitea"
+)
+
+// Valid reports whether k is a supported forge kind.
+func (k Kind) Valid() bool {
+	switch k {
+	case GitHub, GitLab, Gitea:
+		return true
+	}
+	return false
+}
+
+// DefaultCollapse is used when review.collapse is not set in the config.
+// Matching files start collapsed in the diff view but are always reviewable.
+var DefaultCollapse = []string{
+	// Markdown
+	"**/*.md",
+	"**/*.mdx",
+	// Tests
+	"**/*_test.go",
+	"**/*.test.*",
+	"**/*.spec.*",
+	"**/test_*.py",
+	"**/*_test.py",
+	"**/__tests__/**",
+	"**/tests/**",
+	"**/testdata/**",
+	// Lockfiles
+	"**/go.sum",
+	"**/package-lock.json",
+	"**/yarn.lock",
+	"**/pnpm-lock.yaml",
+	"**/bun.lock",
+	"**/bun.lockb",
+	"**/Cargo.lock",
+	"**/poetry.lock",
+	"**/uv.lock",
+	"**/Pipfile.lock",
+	"**/Gemfile.lock",
+	"**/composer.lock",
+	"**/*.lock",
+}
+
+// Config is the root of config.yaml.
+type Config struct {
+	Accounts []Account              `yaml:"accounts"`
+	Review   Review                 `yaml:"review,omitempty"`
+	Repos    map[string]RepoOptions `yaml:"repos,omitempty"`
+}
+
+// Account is one login on one forge host.
+type Account struct {
+	Name string `yaml:"name"`
+	Kind Kind   `yaml:"kind"`
+	Host string `yaml:"host"`
+	// APIURL overrides the API base URL derived from Kind and Host.
+	APIURL string `yaml:"api_url,omitempty"`
+	// Username is cached by `breview auth add` after verifying the token.
+	Username string `yaml:"username,omitempty"`
+}
+
+// Review holds global review preferences.
+type Review struct {
+	// Collapse is a list of gitignore-style globs. nil means DefaultCollapse;
+	// an explicit empty list collapses nothing.
+	Collapse []string `yaml:"collapse,omitempty"`
+}
+
+// RepoOptions overrides review settings for one repo, keyed by
+// "<host>/<owner>/<repo>".
+type RepoOptions struct {
+	Collapse []string `yaml:"collapse"`
+}
+
+// CollapsePatterns returns the effective collapse patterns for a repo key
+// ("<host>/<owner>/<repo>"). Per-repo settings win over global ones.
+func (c *Config) CollapsePatterns(repo string) []string {
+	if r, ok := c.Repos[repo]; ok && r.Collapse != nil {
+		return r.Collapse
+	}
+	if c.Review.Collapse != nil {
+		return c.Review.Collapse
+	}
+	return DefaultCollapse
+}
+
+// Account returns the account with the given name.
+func (c *Config) Account(name string) (*Account, bool) {
+	for i := range c.Accounts {
+		if c.Accounts[i].Name == name {
+			return &c.Accounts[i], true
+		}
+	}
+	return nil, false
+}
+
+// RemoveAccount deletes the named account. It reports whether it existed.
+func (c *Config) RemoveAccount(name string) bool {
+	for i := range c.Accounts {
+		if c.Accounts[i].Name == name {
+			c.Accounts = append(c.Accounts[:i], c.Accounts[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// ValidateAccount checks a single account's fields.
+func ValidateAccount(a Account) error {
+	if !namePattern.MatchString(a.Name) {
+		return fmt.Errorf("account name %q must start with a letter or digit and contain only letters, digits, '-' or '_'", a.Name)
+	}
+	if !a.Kind.Valid() {
+		return fmt.Errorf("account %q: kind %q must be one of github, gitlab, gitea", a.Name, a.Kind)
+	}
+	if a.Host == "" {
+		return fmt.Errorf("account %q: host is required", a.Name)
+	}
+	if strings.Contains(a.Host, "/") {
+		return fmt.Errorf("account %q: host %q must be a bare hostname (use api_url for a custom API path)", a.Name, a.Host)
+	}
+	if a.APIURL != "" {
+		u, err := url.Parse(a.APIURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("account %q: api_url %q must be an absolute http(s) URL", a.Name, a.APIURL)
+		}
+	}
+	return nil
+}
+
+// Validate checks the whole config.
+func (c *Config) Validate() error {
+	seen := map[string]bool{}
+	for _, a := range c.Accounts {
+		if err := ValidateAccount(a); err != nil {
+			return err
+		}
+		if seen[a.Name] {
+			return fmt.Errorf("duplicate account name %q", a.Name)
+		}
+		seen[a.Name] = true
+	}
+	return nil
+}
+
+// APIBaseURL returns the REST API base URL for the account, without a
+// trailing slash.
+func (a Account) APIBaseURL() string {
+	if a.APIURL != "" {
+		return strings.TrimRight(a.APIURL, "/")
+	}
+	switch a.Kind {
+	case GitHub:
+		if a.Host == "github.com" {
+			return "https://api.github.com"
+		}
+		return "https://" + a.Host + "/api/v3" // GitHub Enterprise Server
+	case GitLab:
+		return "https://" + a.Host + "/api/v4"
+	case Gitea:
+		return "https://" + a.Host + "/api/v1"
+	}
+	return ""
+}
+
+// DefaultPath returns $XDG_CONFIG_HOME/breview/config.yaml, falling back to
+// ~/.config/breview/config.yaml on every platform.
+func DefaultPath() (string, error) {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("locate home directory: %w", err)
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "breview", "config.yaml"), nil
+}
+
+// Load reads and validates the config at path. A missing file yields an
+// empty config, so first-time users can run `breview auth add` directly.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &Config{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	var c Config
+	if err := yaml.Unmarshal(data, &c); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config %s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// Save validates c and writes it to path atomically with 0600 permissions.
+// Comments in an existing file are not preserved.
+func Save(path string, c *Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	data, err := yaml.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("encode config: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.yaml")
+	if err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	return nil
+}
