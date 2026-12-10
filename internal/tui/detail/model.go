@@ -49,6 +49,7 @@ type Model struct {
 	checksErr  error
 	loading    bool
 	checksBusy bool
+	allChecks  bool // list every check, not just failures
 
 	width, height int
 	dark          bool
@@ -175,6 +176,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			open, u := m.opts.OpenURL, m.opts.Summary.URL
 			return m, func() tea.Msg { return openedMsg{open(u)} }
 		}
+	case "c":
+		m.allChecks = !m.allChecks
+		m.rebuild()
 	case "d", "enter", "l", "right":
 		s := m.opts.Summary
 		return m, func() tea.Msg { return OpenDiffMsg{s} }
@@ -217,7 +221,7 @@ func (m *Model) rebuild() {
 		add(m.metaLines(c)...)
 		add("", sectionStyle.Render("Reviewers"))
 		add(m.reviewerLines(c)...)
-		add("", m.checksHeading())
+		add("", sectionStyle.Render("Checks"))
 		add(m.checkLines()...)
 		add("", sectionStyle.Render("Description"))
 		add(m.descriptionLines(c.Body)...)
@@ -315,31 +319,29 @@ func checkIcon(s forge.CheckStatus) (string, lipgloss.Style) {
 	return "–", dimStyle // cancelled, skipped, neutral
 }
 
-func (m Model) checksHeading() string {
-	h := sectionStyle.Render("Checks")
-	if len(m.checks) == 0 {
-		return h
-	}
-	n := forge.CheckCounts(m.checks)
+// checkSummary renders "11 passed, 2 skipped, 1 failed", omitting
+// categories with no checks.
+func checkSummary(checks []forge.Check) string {
+	n := forge.CheckCounts(checks)
 	var parts []string
 	for _, p := range []struct {
 		s     forge.CheckStatus
 		label string
 		style lipgloss.Style
 	}{
+		{forge.CheckSuccess, "passed", greenStyle},
+		{forge.CheckSkipped, "skipped", dimStyle},
 		{forge.CheckFailure, "failed", redStyle},
 		{forge.CheckRunning, "running", yellowStyle},
 		{forge.CheckPending, "pending", yellowStyle},
-		{forge.CheckSuccess, "passed", greenStyle},
+		{forge.CheckCancelled, "cancelled", dimStyle},
+		{forge.CheckNeutral, "neutral", dimStyle},
 	} {
 		if n[p.s] > 0 {
 			parts = append(parts, p.style.Render(fmt.Sprintf("%d %s", n[p.s], p.label)))
 		}
 	}
-	if len(parts) == 0 {
-		return h
-	}
-	return h + "  " + strings.Join(parts, dimStyle.Render(" · "))
+	return strings.Join(parts, dimStyle.Render(", "))
 }
 
 // checkOrder sorts failures first, then in-progress, then the rest.
@@ -366,7 +368,14 @@ func (m Model) checkLines() []string {
 	case len(m.checks) == 0:
 		return []string{dimStyle.Render("  No checks reported")}
 	}
-	checks := slices.Clone(m.checks)
+	out := []string{"  " + checkSummary(m.checks)}
+	// By default only failures are listed; c shows every check.
+	var checks []forge.Check
+	for _, c := range m.checks {
+		if m.allChecks || c.Status == forge.CheckFailure {
+			checks = append(checks, c)
+		}
+	}
 	slices.SortStableFunc(checks, func(a, b forge.Check) int {
 		return cmp.Or(cmp.Compare(checkOrder(a.Status), checkOrder(b.Status)), cmp.Compare(a.Name, b.Name))
 	})
@@ -375,7 +384,6 @@ func (m Model) checkLines() []string {
 		nameW = max(nameW, ansi.StringWidth(c.Name))
 	}
 	nameW = min(nameW, 40)
-	var out []string
 	for _, c := range checks {
 		icon, style := checkIcon(c.Status)
 		line := fmt.Sprintf("  %s %s", style.Render(icon), fitW(c.Name, nameW))
@@ -428,7 +436,7 @@ func (m Model) View() string {
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "d/enter files changed · q back · j/k scroll · o open in browser · r reload"
+	footer := "d/enter files changed · c all checks · q back · j/k scroll · o open in browser · r reload"
 	if len(m.lines) > rows {
 		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
 	}

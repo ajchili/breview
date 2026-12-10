@@ -98,7 +98,7 @@ func TestRendersAllSections(t *testing.T) {
 		"opened 2d ago", "updated 3h ago", "+120 −30 in 8 files",
 		"Labels: ui, tui",
 		"@me", "review pending (you)", "@bob", "approved", "changes requested", "team:core",
-		"2 failed", "1 running", "1 passed",
+		"1 passed, 2 failed, 1 running",
 		"2 tests failed", "allowed to fail",
 		"Why", "reviews", "one",
 	} {
@@ -106,9 +106,10 @@ func TestRendersAllSections(t *testing.T) {
 			t.Errorf("view missing %q", want)
 		}
 	}
-	// Failures are listed before passes.
-	if strings.Index(out, "test ") > strings.Index(out, "build") {
-		t.Error("failed checks should sort first")
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "passed") && (strings.Contains(l, "skipped") || strings.Contains(l, "pending")) {
+			t.Errorf("categories with no checks should not be mentioned: %q", l)
+		}
 	}
 	if strings.Contains(out, "**reviews**") {
 		t.Error("markdown should be rendered, not raw")
@@ -188,4 +189,44 @@ func TestStateBadges(t *testing.T) {
 }
 func (f *fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
 	return nil, nil
+}
+
+func TestChecksShowOnlyFailuresByDefault(t *testing.T) {
+	p := &fakeProvider{change: sampleChange(), checks: []forge.Check{
+		{Name: "build", Status: forge.CheckSuccess},
+		{Name: "unit", Status: forge.CheckSuccess},
+		{Name: "docs", Status: forge.CheckSkipped},
+		{Name: "e2e", Status: forge.CheckFailure, Description: "timeout"},
+	}}
+	m := load(t, p, 100, 60)
+	out := plain(m)
+	if !strings.Contains(out, "2 passed, 1 skipped, 1 failed") {
+		t.Errorf("summary missing:\n%s", out)
+	}
+	if !strings.Contains(out, "e2e") || !strings.Contains(out, "timeout") {
+		t.Error("failed checks should be listed")
+	}
+	if strings.Contains(out, "build") || strings.Contains(out, "docs") {
+		t.Error("passing/skipped checks should be hidden by default")
+	}
+
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	out = plain(m)
+	if !strings.Contains(out, "build") || !strings.Contains(out, "docs") {
+		t.Error("c should list every check")
+	}
+	if strings.Index(out, "e2e") > strings.Index(out, "build") {
+		t.Error("failures should be listed first")
+	}
+}
+
+func TestChecksAllPassingShowsSummaryOnly(t *testing.T) {
+	p := &fakeProvider{change: sampleChange(), checks: []forge.Check{
+		{Name: "build", Status: forge.CheckSuccess},
+		{Name: "lint", Status: forge.CheckSuccess},
+	}}
+	out := plain(load(t, p, 100, 60))
+	if !strings.Contains(out, "2 passed") || strings.Contains(out, "failed") || strings.Contains(out, "build") {
+		t.Errorf("view:\n%s", out)
+	}
 }
