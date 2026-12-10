@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 	data "github.com/ajchili/breview/internal/inbox"
 	"github.com/ajchili/breview/internal/tui/inbox"
@@ -31,6 +32,10 @@ func (fakeProvider) GetChange(_ context.Context, ref forge.ChangeRef) (*forge.Ch
 }
 func (fakeProvider) GetChecks(context.Context, forge.ChangeRef, string) ([]forge.Check, error) {
 	return nil, nil
+}
+func (fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
+	hunks, _ := diff.ParseHunks("@@ -1 +1 @@\n-old line\n+new line\n")
+	return []diff.File{{OldPath: "main.go", NewPath: "main.go", Status: diff.Modified, Hunks: hunks, Additions: 1, Deletions: 1}}, nil
 }
 
 // drive runs a command chain to completion, feeding results back into m.
@@ -74,7 +79,22 @@ func TestOpenDetailAndBack(t *testing.T) {
 		t.Errorf("detail view:\n%s", out)
 	}
 
-	// Inbox refresh results still reach the inbox while detail is open.
+	// d opens the diff; q returns to the detail view.
+	tm, cmd = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m = drive(tm.(Model), cmd)
+	if m.diff == nil {
+		t.Fatal("d should open the diff view")
+	}
+	out = ansi.Strip(m.View().Content)
+	if !strings.Contains(out, "main.go") || !strings.Contains(out, "+new line") {
+		t.Errorf("diff view:\n%s", out)
+	}
+	tm, cmd = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = drive(tm.(Model), cmd)
+	if m.diff != nil || m.detail == nil {
+		t.Fatal("q in diff should return to the detail view")
+	}
+
 	tm, cmd = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	m = drive(tm.(Model), cmd)
 	if m.detail != nil {

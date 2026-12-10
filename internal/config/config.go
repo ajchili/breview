@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 )
 
@@ -280,4 +281,15 @@ func Save(path string, c *Config) error {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
+}
+
+// Collapsed reports whether path matches any of the gitignore-style collapse
+// patterns. Invalid patterns never match.
+func Collapsed(patterns []string, path string) bool {
+	for _, p := range patterns {
+		if ok, err := doublestar.Match(p, path); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }

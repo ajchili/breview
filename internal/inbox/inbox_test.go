@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -138,4 +139,7 @@ func TestCacheRoundTrip(t *testing.T) {
 	if got := LoadCache(path); len(got.Results) != 0 {
 		t.Error("outdated cache version should be ignored")
 	}
+}
+func (f fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
+	return nil, f.err
 }

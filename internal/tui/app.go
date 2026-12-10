@@ -1,5 +1,5 @@
-// Package tui is the root Bubble Tea model. It routes between the inbox and
-// the detail view.
+// Package tui is the root Bubble Tea model. It routes between the inbox, the
+// detail view and the diff view (a stack: inbox → detail → diff).
 package tui
 
 import (
@@ -7,6 +7,7 @@ import (
 
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/tui/detail"
+	"github.com/ajchili/breview/internal/tui/diffview"
 	"github.com/ajchili/breview/internal/tui/inbox"
 )
 
@@ -15,6 +16,9 @@ type Options struct {
 	Inbox inbox.Options
 	// Providers by account name, used to load change details.
 	Providers map[string]forge.Provider
+	// CollapsePatterns returns the collapse globs for a repo
+	// ("<host>/<repo>"). Optional; nil collapses nothing.
+	CollapsePatterns func(repoKey string) []string
 }
 
 // Model is the root model.
@@ -22,6 +26,7 @@ type Model struct {
 	opts   Options
 	inbox  inbox.Model
 	detail *detail.Model
+	diff   *diffview.Model
 	width  int
 	height int
 	dark   bool
@@ -53,7 +58,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
-		if m.detail != nil {
+		switch {
+		case m.diff != nil:
+			d, cmd := m.diff.Update(msg)
+			m.diff = &d
+			return m, cmd
+		case m.detail != nil:
 			d, cmd := m.detail.Update(msg)
 			m.detail = &d
 			return m, cmd
@@ -85,9 +95,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case detail.BackMsg:
 		m.detail = nil
 		return m, nil
+
+	case detail.OpenDiffMsg:
+		p, ok := m.opts.Providers[msg.Summary.Ref.Account]
+		if !ok {
+			return m, nil
+		}
+		var patterns []string
+		if m.opts.CollapsePatterns != nil {
+			patterns = m.opts.CollapsePatterns(msg.Summary.Ref.RepoKey())
+		}
+		d := diffview.New(diffview.Options{
+			Summary:  msg.Summary,
+			Provider: p,
+			Collapse: patterns,
+			OpenURL:  m.opts.Inbox.OpenURL,
+			Width:    m.width,
+			Height:   m.height,
+		})
+		m.diff = &d
+		return m, d.Init()
+
+	case diffview.BackMsg:
+		m.diff = nil
+		return m, nil
 	}
 
 	var cmds []tea.Cmd
+	if m.diff != nil {
+		d, cmd := m.diff.Update(msg)
+		m.diff = &d
+		cmds = append(cmds, cmd)
+	}
 	if m.detail != nil {
 		d, cmd := m.detail.Update(msg)
 		m.detail = &d
@@ -106,9 +145,12 @@ func (m Model) updateInbox(msg tea.Msg) (Model, tea.Cmd) {
 // View renders the active view.
 func (m Model) View() tea.View {
 	var v tea.View
-	if m.detail != nil {
+	switch {
+	case m.diff != nil:
+		v = tea.NewView(m.diff.View())
+	case m.detail != nil:
 		v = tea.NewView(m.detail.View())
-	} else {
+	default:
 		v = m.inbox.View()
 	}
 	v.AltScreen = true

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -130,5 +131,39 @@ func TestGetChangeAndChecks(t *testing.T) {
 		if want[ch.Name] != ch.Status {
 			t.Errorf("%s = %s, want %s", ch.Name, ch.Status, want[ch.Name])
 		}
+	}
+}
+
+func TestGetDiff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/repos/o/r/pulls/7/files" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, `[
+			{"filename":"a.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-x\n+y"},
+			{"filename":"new/b.go","previous_filename":"old/b.go","status":"renamed","additions":0,"deletions":0},
+			{"filename":"big.json","status":"modified","additions":5000,"deletions":10},
+			{"filename":"gone.txt","status":"removed","additions":0,"deletions":2,"patch":"@@ -1,2 +0,0 @@\n-a\n-b"}]`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitHub, Host: "ghe", APIURL: srv.URL + "/api/v3"}, "tok", srv.Client())
+	files, err := p.GetDiff(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 4 {
+		t.Fatalf("files = %+v", files)
+	}
+	if len(files[0].Hunks) != 1 || files[0].Hunks[0].Lines[1].Text != "y" {
+		t.Errorf("a.go = %+v", files[0])
+	}
+	if files[1].Status != diff.Renamed || files[1].OldPath != "old/b.go" || files[1].Unavailable {
+		t.Errorf("rename = %+v", files[1])
+	}
+	if !files[2].Unavailable || files[2].Additions != 5000 {
+		t.Errorf("big = %+v", files[2])
+	}
+	if files[3].Status != diff.Deleted || files[3].Path() != "gone.txt" {
+		t.Errorf("deleted = %+v", files[3])
 	}
 }

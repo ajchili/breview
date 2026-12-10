@@ -234,14 +234,18 @@ accounts:
   - **Colors:** the terminal background is detected so descriptions render legibly on light and dark themes.
   - **No cache yet:** details are fetched each time a PR is opened.
 
-**M3 — Diff view**
-- Unified diff parser, file tree, scrollable diff with syntax highlighting
-- Unified layout, then the side-by-side toggle
-- Vim-style navigation (files, hunks, threads, search)
-- API source first, then the local clone path and automatic switching
-- Existing inline threads shown at their lines
-- Marking files viewed (GitHub sync, local storage elsewhere)
-- Collapsed files: pattern matching, the collapsed group in the file tree, expand/collapse keys, discussion badges
+**M3 — Diff view** (in progress)
+- [x] Unified diff parser (full `git diff` and per-file hunks), file tree, scrollable diff
+- [ ] Syntax highlighting (Chroma)
+- [x] Unified layout · [ ] side-by-side toggle
+- [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [ ] threads (`n`/`N`) · [ ] search (`/`)
+- [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
+- [ ] Existing inline threads shown at their lines
+- [ ] Marking files viewed (GitHub sync, local storage elsewhere)
+- [x] Collapsed files: pattern matching, collapsed group in the tree, `enter`/`za`, `zA`, `gc` · [ ] discussion badges (need threads)
+- Notes:
+  - Open the diff with `d` or `enter` on the detail page.
+  - Files the forge won't return a diff for (too large) show a note pointing to `o`. The local clone path will fix that.
 
 **M4 — Draft reviews and submit**
 - Local draft store and the pending-comment display in the diff view

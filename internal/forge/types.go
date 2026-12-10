@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 )
 
 // ChangeRef identifies one pull/merge request on one account.
@@ -54,6 +55,8 @@ type Provider interface {
 	GetChange(ctx context.Context, ref ChangeRef) (*Change, error)
 	// GetChecks returns CI results for the change's head commit.
 	GetChecks(ctx context.Context, ref ChangeRef, headSHA string) ([]Check, error)
+	// GetDiff returns the change's files with their hunks.
+	GetDiff(ctx context.Context, ref ChangeRef) ([]diff.File, error)
 }
 
 // MaxInboxItems caps how many changes one account contributes to the inbox.
@@ -77,3 +80,4 @@ func (f failed) GetChange(context.Context, ChangeRef) (*Change, error) { return 
 func (f failed) GetChecks(context.Context, ChangeRef, string) ([]Check, error) {
 	return nil, f.err
 }
+func (f failed) GetDiff(context.Context, ChangeRef) ([]diff.File, error) { return nil, f.err }

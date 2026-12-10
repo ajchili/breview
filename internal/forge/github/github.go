@@ -10,6 +10,7 @@ import (
 	gh "github.com/google/go-github/v93/github"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -248,4 +249,47 @@ func commitStatus(state string) forge.CheckStatus {
 		return forge.CheckFailure
 	}
 	return forge.CheckPending
+}
+
+// GetDiff implements forge.Provider using the PR file list. GitHub omits the
+// patch for binary and very large files; those come back Unavailable.
+func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.File, error) {
+	owner, name := splitRepo(ref.Repo)
+	var out []diff.File
+	opts := &gh.ListOptions{PerPage: 100}
+	for {
+		files, resp, err := p.client.PullRequests.ListFiles(ctx, owner, name, int(ref.Number), opts)
+		if err != nil {
+			return nil, fmt.Errorf("list files for %s: %w", ref, err)
+		}
+		for _, f := range files {
+			df := diff.File{
+				OldPath:   f.GetFilename(),
+				NewPath:   f.GetFilename(),
+				Additions: f.GetAdditions(),
+				Deletions: f.GetDeletions(),
+			}
+			switch f.GetStatus() {
+			case "added":
+				df.Status = diff.Added
+			case "removed":
+				df.Status = diff.Deleted
+			case "renamed", "copied":
+				df.Status, df.OldPath = diff.Renamed, f.GetPreviousFilename()
+			default:
+				df.Status = diff.Modified
+			}
+			if f.Patch == nil {
+				df.Unavailable = df.Additions+df.Deletions > 0
+			} else if df.Hunks, err = diff.ParseHunks(f.GetPatch()); err != nil {
+				return nil, fmt.Errorf("%s: %w", df.Path(), err)
+			}
+			out = append(out, df)
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	return out, nil
 }

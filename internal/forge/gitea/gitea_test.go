@@ -129,3 +129,21 @@ func TestGetChangeAndChecks(t *testing.T) {
 		t.Errorf("checks = %+v", checks)
 	}
 }
+
+func TestGetDiff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/repos/team/app/pulls/4.diff" {
+			t.Errorf("path = %s", r.URL.Path)
+		}
+		fmt.Fprint(w, "diff --git a/x.go b/x.go\nindex 1..2 100644\n--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b\n")
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "h", Kind: config.Gitea, Host: "h", APIURL: srv.URL + "/api/v1"}, "tok", srv.Client())
+	files, err := p.GetDiff(context.Background(), forge.ChangeRef{Repo: "team/app", Number: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path() != "x.go" || files[0].Additions != 1 {
+		t.Errorf("files = %+v", files)
+	}
+}

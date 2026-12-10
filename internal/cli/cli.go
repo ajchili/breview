@@ -126,7 +126,8 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 		byName[p.Account().Name] = p
 	}
 	return a.deps.RunTUI(tui.Options{
-		Providers: byName,
+		Providers:        byName,
+		CollapsePatterns: c.CollapsePatterns,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },

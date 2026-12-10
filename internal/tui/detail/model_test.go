@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -184,4 +185,7 @@ func TestStateBadges(t *testing.T) {
 			t.Errorf("header missing %q", tc.want)
 		}
 	}
+}
+func (f *fakeProvider) GetDiff(context.Context, forge.ChangeRef) ([]diff.File, error) {
+	return nil, nil
 }

@@ -150,3 +150,31 @@ func TestExplicitEmptyCollapseSurvivesLoad(t *testing.T) {
 		t.Fatalf("want explicit empty list, got %#v", got)
 	}
 }
+
+func TestCollapsedDefaults(t *testing.T) {
+	for path, want := range map[string]bool{
+		"README.md":                   true,
+		"docs/guide/intro.mdx":        true,
+		"internal/cli/auth_test.go":   true,
+		"web/src/app.test.tsx":        true,
+		"web/src/app.spec.ts":         true,
+		"pkg/test_utils.py":           true,
+		"pkg/utils_test.py":           true,
+		"web/__tests__/x.js":          true,
+		"tests/integration/run.sh":    true,
+		"internal/x/testdata/in.json": true,
+		"go.sum":                      true,
+		"web/package-lock.json":       true,
+		"Cargo.lock":                  true,
+		"flake.lock":                  true,
+		"internal/cli/auth.go":        false,
+		"cmd/breview/main.go":         false,
+		"go.mod":                      false,
+		"web/src/latest.ts":           false,
+		"internal/testing_helpers.go": false,
+	} {
+		if got := Collapsed(DefaultCollapse, path); got != want {
+			t.Errorf("Collapsed(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

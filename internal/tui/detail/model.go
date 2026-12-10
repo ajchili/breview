@@ -22,6 +22,9 @@ import (
 // BackMsg asks the parent to return to the inbox.
 type BackMsg struct{}
 
+// OpenDiffMsg asks the parent to show the change's diff.
+type OpenDiffMsg struct{ Summary forge.ChangeSummary }
+
 // Options configures the detail view.
 type Options struct {
 	Summary  forge.ChangeSummary
@@ -172,6 +175,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			open, u := m.opts.OpenURL, m.opts.Summary.URL
 			return m, func() tea.Msg { return openedMsg{open(u)} }
 		}
+	case "d", "enter", "l", "right":
+		s := m.opts.Summary
+		return m, func() tea.Msg { return OpenDiffMsg{s} }
 	}
 	return m, nil
 }
@@ -422,7 +428,7 @@ func (m Model) View() string {
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "q back · j/k scroll · o open in browser · r reload"
+	footer := "d/enter files changed · q back · j/k scroll · o open in browser · r reload"
 	if len(m.lines) > rows {
 		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
 	}

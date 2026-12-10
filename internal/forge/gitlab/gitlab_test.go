@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -132,5 +133,28 @@ func TestGetChangeAndChecks(t *testing.T) {
 	}
 	if len(checks) != 3 || checks[1].Status != forge.CheckFailure || !checks[1].Optional || checks[2].Status != forge.CheckNeutral {
 		t.Errorf("checks = %+v", checks)
+	}
+}
+
+func TestGetDiff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v4/projects/g%2Fp/merge_requests/3/diffs" {
+			t.Errorf("path = %s", r.URL.EscapedPath())
+		}
+		fmt.Fprint(w, `[
+			{"old_path":"a.go","new_path":"a.go","diff":"@@ -1,2 +1,2 @@\n ctx\n-x\n+y\n"},
+			{"old_path":"n.go","new_path":"n.go","new_file":true,"diff":"@@ -0,0 +1 @@\n+hi\n"},
+			{"old_path":"huge.sql","new_path":"huge.sql","too_large":true,"diff":""},
+			{"old_path":"i.png","new_path":"i.png","diff":"Binary files a/i.png and b/i.png differ\n"}]`)
+	}))
+	defer srv.Close()
+	p, _ := New(config.Account{Name: "g", Kind: config.GitLab, Host: "gl", APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	files, err := p.GetDiff(context.Background(), forge.ChangeRef{Repo: "g/p", Number: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 4 || files[0].Additions != 1 || files[0].Deletions != 1 || files[1].Status != diff.Added ||
+		!files[2].Unavailable || !files[3].Binary {
+		t.Errorf("files = %+v", files)
 	}
 }

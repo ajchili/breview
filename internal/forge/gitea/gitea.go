@@ -8,6 +8,7 @@ package gitea
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -101,25 +103,43 @@ func (p *Provider) ListReviewRequested(ctx context.Context) ([]forge.ChangeSumma
 }
 
 func (p *Provider) get(ctx context.Context, path string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.acct.APIBaseURL()+path, nil)
+	body, err := p.getRaw(ctx, path, "application/json", 32<<20)
 	if err != nil {
 		return err
 	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("decode %s: %w", path, err)
+	}
+	return nil
+}
+
+// errTooLarge means a response exceeded the size limit.
+var errTooLarge = errors.New("response too large")
+
+func (p *Provider) getRaw(ctx context.Context, path, accept string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.acct.APIBaseURL()+path, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Authorization", "token "+p.token)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("GET %s: HTTP %d: %s", req.URL.Path, resp.StatusCode, body)
+		return nil, fmt.Errorf("GET %s: HTTP %d: %s", req.URL.Path, resp.StatusCode, body)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return fmt.Errorf("decode %s: %w", req.URL.Path, err)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if int64(len(body)) > limit {
+		return nil, errTooLarge
+	}
+	return body, nil
 }
 
 func repoPath(ref forge.ChangeRef) string {
@@ -295,4 +315,25 @@ func commitStatus(s string) forge.CheckStatus {
 		return forge.CheckNeutral
 	}
 	return forge.CheckPending
+}
+
+// maxDiffBytes caps the raw diff download; bigger PRs need the local-clone
+// path (planned) instead.
+const maxDiffBytes = 64 << 20
+
+// GetDiff implements forge.Provider using the raw .diff endpoint.
+func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.File, error) {
+	path := fmt.Sprintf("%s/pulls/%d.diff", repoPath(ref), ref.Number)
+	body, err := p.getRaw(ctx, path, "text/plain", maxDiffBytes)
+	if errors.Is(err, errTooLarge) {
+		return nil, fmt.Errorf("diff for %s is larger than %d MB", ref, maxDiffBytes>>20)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get diff for %s: %w", ref, err)
+	}
+	files, err := diff.ParseGitDiff(string(body))
+	if err != nil {
+		return nil, fmt.Errorf("parse diff for %s: %w", ref, err)
+	}
+	return files, nil
 }

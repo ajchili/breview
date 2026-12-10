@@ -12,6 +12,7 @@ import (
 	gl "gitlab.com/gitlab-org/api/client-go"
 
 	"github.com/ajchili/breview/internal/config"
+	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
 )
 
@@ -283,4 +284,45 @@ func jobStatus(s string) forge.CheckStatus {
 		return forge.CheckNeutral
 	}
 	return forge.CheckPending // created, pending, preparing, scheduled, waiting_*
+}
+
+// GetDiff implements forge.Provider using the paginated MR diffs endpoint.
+// Files GitLab marks too_large or collapsed come back Unavailable.
+func (p *Provider) GetDiff(ctx context.Context, ref forge.ChangeRef) ([]diff.File, error) {
+	opts := &gl.ListMergeRequestDiffsOptions{ListOptions: gl.ListOptions{PerPage: 100, Page: 1}}
+	var out []diff.File
+	for {
+		files, resp, err := p.client.MergeRequests.ListMergeRequestDiffs(ref.Repo, ref.Number, opts, gl.WithContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("list diffs for %s: %w", ref, err)
+		}
+		for _, f := range files {
+			df := diff.File{OldPath: f.OldPath, NewPath: f.NewPath, Status: diff.Modified}
+			switch {
+			case f.NewFile:
+				df.Status = diff.Added
+			case f.DeletedFile:
+				df.Status = diff.Deleted
+			case f.RenamedFile:
+				df.Status = diff.Renamed
+			}
+			switch {
+			case f.TooLarge || (f.Collapsed && f.Diff == ""):
+				df.Unavailable = true
+			case strings.HasPrefix(f.Diff, "Binary files"):
+				df.Binary = true
+			default:
+				if df.Hunks, err = diff.ParseHunks(f.Diff); err != nil {
+					return nil, fmt.Errorf("%s: %w", df.Path(), err)
+				}
+				df.CountLines()
+			}
+			out = append(out, df)
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	return out, nil
 }
