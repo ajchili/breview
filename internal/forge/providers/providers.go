@@ -34,7 +34,7 @@ func New(acct config.Account, token string, httpClient *http.Client) (forge.Prov
 func ForAccounts(accts []config.Account, tokens auth.Resolver, httpClient *http.Client) []forge.Provider {
 	out := make([]forge.Provider, 0, len(accts))
 	for _, a := range accts {
-		token, _, err := tokens.Token(a.Name)
+		token, _, err := tokens.Token(a)
 		if err != nil {
 			out = append(out, forge.Failed(a, err))
 			continue

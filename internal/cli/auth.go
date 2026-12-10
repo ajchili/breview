@@ -27,45 +27,72 @@ const tokenScopesHelp = `Token permissions breview needs:
   GitLab  api
   Gitea   repository (read/write), issue (read/write), user (read)`
 
+type addFlags struct {
+	kind         config.Kind
+	host         string
+	apiURL       string
+	gh           bool
+	ghUser       string
+	tokenCommand string
+}
+
 func (a *app) newAuthAddCmd() *cobra.Command {
-	var (
-		kind   string
-		host   string
-		apiURL string
-	)
+	var f addFlags
+	var kind string
 	cmd := &cobra.Command{
 		Use:   "add <name>",
-		Short: "Add an account, or replace the token of an existing one",
-		Long: `Add an account and store its personal access token in the OS keyring.
+		Short: "Add an account, or re-check an existing one",
+		Long: `Add an account. The token is checked against the forge before anything is
+saved. Running this for an existing account re-checks it (and, for keyring
+accounts, replaces the stored token).
 
-The token is checked against the forge before anything is saved. Running
-this for an existing account replaces its token.
+Token sources:
+  (default)        prompt for a personal access token and store it in the OS
+                   keyring; read from stdin when stdin is not a terminal
+  --gh             use the gh CLI's login (` + "`gh auth token`" + `); nothing is stored
+  --token-command  run a command that prints the token, e.g. glab, pass or op
 
-The token is read with hidden input from the terminal, or from the first
-line of stdin when stdin is not a terminal.
+BREVIEW_TOKEN_<NAME> in the environment always overrides the configured source.
 
 ` + tokenScopesHelp,
-		Example: `  breview auth add work-gh --kind github
-  breview auth add corp-gitlab --kind gitlab --host gitlab.corp.example
-  echo "$TOKEN" | breview auth add home-gitea --kind gitea --host git.home.lan`,
+		Example: `  breview auth add work-gh --gh
+  breview auth add other-gh --gh --gh-user my-other-login
+  breview auth add corp-gitlab --kind gitlab --host gitlab.corp.example \
+      --token-command "glab config get token --host gitlab.corp.example"
+  breview auth add home-gitea --kind gitea --host git.home.lan`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, path, err := a.load()
 			if err != nil {
 				return err
 			}
-			acct, err := accountForAdd(c, args[0], config.Kind(kind), host, apiURL,
-				cmd.Flags().Changed("kind") || cmd.Flags().Changed("host") || cmd.Flags().Changed("api-url"))
+			f.kind = config.Kind(kind)
+			flagsSet := false
+			for _, n := range []string{"kind", "host", "api-url", "gh", "gh-user", "token-command"} {
+				flagsSet = flagsSet || cmd.Flags().Changed(n)
+			}
+			acct, err := accountForAdd(c, args[0], f, flagsSet)
 			if err != nil {
 				return err
 			}
 
-			token, err := a.deps.ReadToken(fmt.Sprintf("Token for %s (%s): ", acct.Name, acct.Host))
-			if err != nil {
-				return err
-			}
-			if token == "" {
-				return errors.New("no token provided")
+			source := auth.SourceOf(acct)
+			var token string
+			if source == auth.SourceKeyring {
+				token, err = a.deps.ReadToken(fmt.Sprintf("Token for %s (%s): ", acct.Name, acct.Host))
+				if err != nil {
+					return err
+				}
+				if token == "" {
+					return errors.New("no token provided")
+				}
+			} else {
+				// Check the configured source itself, ignoring any env override.
+				r := a.resolver()
+				r.Getenv = func(string) string { return "" }
+				if token, _, err = r.Token(acct); err != nil {
+					return err
+				}
 			}
 
 			user, err := forge.Whoami(cmd.Context(), a.deps.HTTPClient, acct, token)
@@ -74,8 +101,10 @@ line of stdin when stdin is not a terminal.
 			}
 			acct.Username = user
 
-			if err := a.deps.Store.Set(acct.Name, token); err != nil {
-				return fmt.Errorf("store token in keyring (on headless systems set %s instead): %w", auth.EnvVar(acct.Name), err)
+			if source == auth.SourceKeyring {
+				if err := a.deps.Store.Set(acct.Name, token); err != nil {
+					return fmt.Errorf("store token in keyring (without a keyring, use --gh, --token-command, or set %s): %w", auth.EnvVar(acct.Name), err)
+				}
 			}
 			if existing, ok := c.Account(acct.Name); ok {
 				*existing = acct
@@ -85,32 +114,52 @@ line of stdin when stdin is not a terminal.
 			if err := config.Save(path, c); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Logged in to %s as %s (account %q).\n", acct.Host, user, acct.Name)
+			via := ""
+			switch source {
+			case auth.SourceGH:
+				via = " via gh"
+			case auth.SourceCommand:
+				via = " via token_command"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Logged in to %s as %s%s (account %q).\n", acct.Host, user, via, acct.Name)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&kind, "kind", "", "forge kind: github, gitlab or gitea (required for new accounts)")
-	cmd.Flags().StringVar(&host, "host", "", "forge hostname (default github.com for github)")
-	cmd.Flags().StringVar(&apiURL, "api-url", "", "override the API base URL")
+	cmd.Flags().StringVar(&kind, "kind", "", "forge kind: github, gitlab or gitea (required for new accounts; implied by --gh)")
+	cmd.Flags().StringVar(&f.host, "host", "", "forge hostname (default github.com for github)")
+	cmd.Flags().StringVar(&f.apiURL, "api-url", "", "override the API base URL")
+	cmd.Flags().BoolVar(&f.gh, "gh", false, "get the token from the gh CLI instead of storing one")
+	cmd.Flags().StringVar(&f.ghUser, "gh-user", "", "with --gh, which gh account to use when several are logged in")
+	cmd.Flags().StringVar(&f.tokenCommand, "token-command", "", "shell command that prints the token")
+	cmd.MarkFlagsMutuallyExclusive("gh", "token-command")
 	return cmd
 }
 
 // accountForAdd returns the account to authenticate: the existing one when
-// re-authenticating, or a new one built from flags.
-func accountForAdd(c *config.Config, name string, kind config.Kind, host, apiURL string, flagsSet bool) (config.Account, error) {
+// re-checking, or a new one built from flags.
+func accountForAdd(c *config.Config, name string, f addFlags, flagsSet bool) (config.Account, error) {
 	if existing, ok := c.Account(name); ok {
 		if flagsSet {
-			return config.Account{}, fmt.Errorf("account %q already exists; to change its kind, host or API URL run `breview auth remove %s` first", name, name)
+			return config.Account{}, fmt.Errorf("account %q already exists; to change its settings run `breview auth remove %s` first", name, name)
 		}
 		return *existing, nil
 	}
-	if kind == "" {
+	if f.ghUser != "" && !f.gh {
+		return config.Account{}, errors.New("--gh-user requires --gh")
+	}
+	if f.kind == "" && f.gh {
+		f.kind = config.GitHub
+	}
+	if f.kind == "" {
 		return config.Account{}, fmt.Errorf("--kind is required for new account %q", name)
 	}
-	if host == "" && kind == config.GitHub {
-		host = "github.com"
+	if f.host == "" && f.kind == config.GitHub {
+		f.host = "github.com"
 	}
-	acct := config.Account{Name: name, Kind: kind, Host: host, APIURL: apiURL}
+	acct := config.Account{Name: name, Kind: f.kind, Host: f.host, APIURL: f.apiURL, TokenCommand: f.tokenCommand, GHUser: f.ghUser}
+	if f.gh {
+		acct.Auth = config.AuthGH
+	}
 	if err := config.ValidateAccount(acct); err != nil {
 		return config.Account{}, err
 	}
@@ -136,10 +185,14 @@ func (a *app) newAuthListCmd() *cobra.Command {
 			fmt.Fprintln(w, "NAME\tKIND\tHOST\tUSER\tTOKEN")
 			for _, acct := range c.Accounts {
 				status := "missing"
-				if _, src, err := r.Token(acct.Name); err == nil {
+				switch _, src, err := r.Token(acct); {
+				case err == nil:
 					status = string(src)
-				} else if !errors.Is(err, auth.ErrNotFound) {
+				case errors.Is(err, auth.ErrNotFound):
+				case auth.SourceOf(acct) == auth.SourceKeyring:
 					status = "keyring error"
+				default:
+					status = string(auth.SourceOf(acct)) + " error"
 				}
 				user := acct.Username
 				if user == "" {
@@ -155,7 +208,7 @@ func (a *app) newAuthListCmd() *cobra.Command {
 func (a *app) newAuthRemoveCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove <name>",
-		Short: "Remove an account and delete its token from the keyring",
+		Short: "Remove an account (and its keyring token, if it has one)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -163,11 +216,14 @@ func (a *app) newAuthRemoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, ok := c.Account(name); !ok {
+			acct, ok := c.Account(name)
+			if !ok {
 				return fmt.Errorf("no account named %q", name)
 			}
-			if err := a.deps.Store.Delete(name); err != nil {
-				return fmt.Errorf("delete token from keyring: %w", err)
+			if auth.SourceOf(*acct) == auth.SourceKeyring {
+				if err := a.deps.Store.Delete(name); err != nil {
+					return fmt.Errorf("delete token from keyring: %w", err)
+				}
 			}
 			c.RemoveAccount(name)
 			if err := config.Save(path, c); err != nil {

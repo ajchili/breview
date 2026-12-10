@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -35,6 +36,9 @@ type harness struct {
 	cfg       string
 	token     string
 	server    *httptest.Server
+	ran       []string // commands run via Deps.Run
+	runOut    string
+	runErr    error
 	tuiOpts   *tuiinbox.Options
 	providers map[string]forge.Provider
 }
@@ -48,7 +52,7 @@ func newHarness(t *testing.T) *harness {
 		token: "good",
 	}
 	h.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "token good" {
+		if a := r.Header.Get("Authorization"); a != "token good" && a != "Bearer good" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -72,6 +76,10 @@ func (h *harness) run(args ...string) (string, string, error) {
 		Stdout:     &out,
 		Stderr:     &errb,
 		ReadToken:  func(string) (string, error) { return h.token, nil },
+		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+			h.ran = append(h.ran, strings.Join(append([]string{name}, args...), " "))
+			return []byte(h.runOut), h.runErr
+		},
 		RunTUI: func(opts tui.Options) error {
 			h.tuiOpts = &opts.Inbox
 			h.providers = opts.Providers
@@ -192,6 +200,108 @@ func TestAuthRemove(t *testing.T) {
 	}
 	if _, _, err := h.run("auth", "remove", "a"); err == nil {
 		t.Errorf("removing a missing account should fail")
+	}
+}
+
+// failDeleteStore fails Delete, proving keyring-free accounts never touch it.
+type failDeleteStore struct{ memStore }
+
+func (failDeleteStore) Delete(string) error { return errors.New("no keyring") }
+
+func TestAuthAddWithGH(t *testing.T) {
+	h := newHarness(t)
+	h.runOut = "good\n"
+	out, _, err := h.run("auth", "add", "work-gh", "--gh", "--gh-user", "kirin2", "--api-url", h.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "as kirin via gh") {
+		t.Errorf("out = %q", out)
+	}
+	if len(h.ran) != 1 || h.ran[0] != "gh auth token --hostname github.com --user kirin2" {
+		t.Errorf("ran %v", h.ran)
+	}
+	if len(h.store) != 0 {
+		t.Errorf("gh accounts must not write the keyring: %v", h.store)
+	}
+	c, _ := config.Load(h.cfg)
+	a, _ := c.Account("work-gh")
+	if a.Kind != config.GitHub || a.Auth != config.AuthGH || a.GHUser != "kirin2" || a.Username != "kirin" {
+		t.Errorf("account = %+v", a)
+	}
+
+	// Re-check without flags uses gh again rather than prompting.
+	h.token = "should-not-be-used"
+	if _, _, err := h.run("auth", "add", "work-gh"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.ran) != 2 || len(h.store) != 0 {
+		t.Errorf("re-check: ran %v, store %v", h.ran, h.store)
+	}
+
+	out, _, err = h.run("auth", "list")
+	if err != nil || !strings.Contains(out, "gh") {
+		t.Errorf("list: %q %v", out, err)
+	}
+}
+
+func TestAuthAddWithGHLoggedOut(t *testing.T) {
+	h := newHarness(t)
+	h.runErr = errors.New("exit status 1: not logged in")
+	_, _, err := h.run("auth", "add", "work-gh", "--gh")
+	if err == nil || !strings.Contains(err.Error(), "gh auth login") {
+		t.Fatalf("err = %v", err)
+	}
+	c, _ := config.Load(h.cfg)
+	if len(c.Accounts) != 0 {
+		t.Error("nothing should be saved")
+	}
+}
+
+func TestAuthAddWithTokenCommand(t *testing.T) {
+	h := newHarness(t)
+	h.runOut = "good"
+	_, _, err := h.run("auth", "add", "g", "--kind", "gitea", "--host", "h", "--api-url", h.server.URL, "--token-command", "pass show gitea")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.ran) != 1 || !strings.HasSuffix(h.ran[0], "pass show gitea") || len(h.store) != 0 {
+		t.Errorf("ran %v store %v", h.ran, h.store)
+	}
+	c, _ := config.Load(h.cfg)
+	if a, _ := c.Account("g"); a.TokenCommand != "pass show gitea" {
+		t.Errorf("account = %+v", a)
+	}
+}
+
+func TestAuthAddFlagValidation(t *testing.T) {
+	h := newHarness(t)
+	if _, _, err := h.run("auth", "add", "x", "--gh", "--token-command", "y"); err == nil {
+		t.Error("--gh and --token-command together should fail")
+	}
+	if _, _, err := h.run("auth", "add", "x", "--kind", "gitlab", "--host", "g", "--gh"); err == nil {
+		t.Error("--gh on gitlab should fail")
+	}
+	if _, _, err := h.run("auth", "add", "x", "--kind", "github", "--gh-user", "me"); err == nil {
+		t.Error("--gh-user without --gh should fail")
+	}
+}
+
+func TestAuthRemoveGHSkipsKeyring(t *testing.T) {
+	h := newHarness(t)
+	h.runOut = "good"
+	if _, _, err := h.run("auth", "add", "work-gh", "--gh", "--api-url", h.server.URL); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd := NewRootCmd(Deps{
+		Store:  failDeleteStore{memStore{}},
+		Getenv: func(string) string { return "" },
+		Stdout: &out, Stderr: &out, Stdin: strings.NewReader(""),
+	})
+	cmd.SetArgs([]string{"--config", h.cfg, "auth", "remove", "work-gh"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("remove should not touch the keyring: %v", err)
 	}
 }
 

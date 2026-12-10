@@ -10,7 +10,7 @@ A terminal UI for reviewing pull/merge requests across **GitHub**, **GitLab**, a
 | Interface | TUI only, shipped as a single Go binary that talks directly to forge APIs. No server. |
 | Language | Go |
 | Forges | GitHub, GitLab, Gitea. Multiple accounts and custom hosts (self-hosted, GHES). |
-| Auth | Personal access tokens stored in the OS keyring, referenced by name from the config file. |
+| Auth | Per account: the gh CLI's login (`auth: gh`), a `token_command`, or a personal access token in the OS keyring (default). `BREVIEW_TOKEN_<NAME>` overrides all three. |
 | Inbox | "Review requested" across all configured accounts. |
 | Refresh | Fetch on launch, manual refresh by keypress, disk cache for instant startup. |
 | PR detail | Description, status, CI state, reviewers, diff, commenting. |

@@ -29,6 +29,7 @@ import (
 type Deps struct {
 	Store      auth.Store
 	Getenv     func(string) string
+	Run        auth.Runner // runs gh / token_command
 	HTTPClient *http.Client
 	Stdin      io.Reader
 	Stdout     io.Writer
@@ -45,6 +46,7 @@ func DefaultDeps() Deps {
 	return Deps{
 		Store:      auth.Keyring{},
 		Getenv:     os.Getenv,
+		Run:        auth.ExecRunner,
 		HTTPClient: &http.Client{Timeout: 30 * time.Second},
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
@@ -99,7 +101,7 @@ func (a *app) load() (*config.Config, string, error) {
 }
 
 func (a *app) resolver() auth.Resolver {
-	return auth.Resolver{Store: a.deps.Store, Getenv: a.deps.Getenv}
+	return auth.Resolver{Store: a.deps.Store, Getenv: a.deps.Getenv, Run: a.deps.Run}
 }
 
 func (a *app) runTUI(cmd *cobra.Command, _ []string) error {

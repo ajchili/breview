@@ -79,7 +79,18 @@ type Account struct {
 	APIURL string `yaml:"api_url,omitempty"`
 	// Username is cached by `breview auth add` after verifying the token.
 	Username string `yaml:"username,omitempty"`
+	// Auth selects the token source. Empty means the OS keyring; "gh" runs
+	// `gh auth token --hostname <host>` (GitHub accounts only).
+	Auth string `yaml:"auth,omitempty"`
+	// GHUser picks one of several gh accounts on the same host (auth: gh).
+	GHUser string `yaml:"gh_user,omitempty"`
+	// TokenCommand is a shell command whose first output line is the token,
+	// e.g. "glab config get token --host gitlab.com" or "op read op://…".
+	TokenCommand string `yaml:"token_command,omitempty"`
 }
+
+// AuthGH is the Account.Auth value that delegates to the gh CLI.
+const AuthGH = "gh"
 
 // Review holds global review preferences.
 type Review struct {
@@ -148,6 +159,21 @@ func ValidateAccount(a Account) error {
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return fmt.Errorf("account %q: api_url %q must be an absolute http(s) URL", a.Name, a.APIURL)
 		}
+	}
+	switch a.Auth {
+	case "":
+		if a.GHUser != "" {
+			return fmt.Errorf("account %q: gh_user only applies with auth: gh", a.Name)
+		}
+	case AuthGH:
+		if a.Kind != GitHub {
+			return fmt.Errorf("account %q: auth: gh only works for github accounts (use token_command for %s)", a.Name, a.Kind)
+		}
+		if a.TokenCommand != "" {
+			return fmt.Errorf("account %q: set either auth: gh or token_command, not both", a.Name)
+		}
+	default:
+		return fmt.Errorf("account %q: auth %q is not supported (leave it empty for the keyring, or use \"gh\")", a.Name, a.Auth)
 	}
 	return nil
 }

@@ -58,6 +58,12 @@ func TestValidate(t *testing.T) {
 		{"host with path", Account{Name: "a", Kind: GitLab, Host: "x.com/gitlab"}, "bare hostname"},
 		{"bad name", Account{Name: "a b", Kind: GitHub, Host: "github.com"}, "account name"},
 		{"bad api url", Account{Name: "a", Kind: Gitea, Host: "x", APIURL: "x/api"}, "api_url"},
+		{"gh ok", Account{Name: "a", Kind: GitHub, Host: "github.com", Auth: AuthGH, GHUser: "me"}, ""},
+		{"gh on gitlab", Account{Name: "a", Kind: GitLab, Host: "g", Auth: AuthGH}, "only works for github"},
+		{"gh and command", Account{Name: "a", Kind: GitHub, Host: "g", Auth: AuthGH, TokenCommand: "x"}, "not both"},
+		{"unknown auth", Account{Name: "a", Kind: GitHub, Host: "g", Auth: "oauth"}, "not supported"},
+		{"gh_user without gh", Account{Name: "a", Kind: GitHub, Host: "g", GHUser: "me"}, "gh_user"},
+		{"command ok", Account{Name: "a", Kind: GitLab, Host: "g", TokenCommand: "glab config get token"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
