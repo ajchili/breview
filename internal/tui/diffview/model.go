@@ -100,6 +100,9 @@ type Model struct {
 	width, height  int
 	showTree       bool
 	split          bool   // side-by-side layout chosen (see splitActive)
+	prompting      bool   // typing a search in the footer
+	input          string // search prompt text
+	query          string // active search; n/N step through its matches
 	pending        string // first key of a two-key binding (]f, za, gg…)
 	loading        bool
 	err            error
@@ -203,6 +206,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.status = msg.err.Error()
 		}
 	case tea.KeyPressMsg:
+		if m.prompting {
+			return m.handleSearchInput(msg)
+		}
 		return m.handleKey(msg.String())
 	}
 	return m, nil
@@ -501,14 +507,26 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 			m.clamp()
 		case "gc":
 			m.jumpToGroup()
+		case "]c":
+			m.jumpThread(1)
+		case "[c":
+			m.jumpThread(-1)
 		}
 		return m, nil
 	}
 	switch k {
 	case "]", "[", "z", "g":
 		m.pending = k
-	case "q", "esc", "backspace":
+	case "esc":
+		if m.query != "" {
+			m.clearSearch()
+			return m, nil
+		}
 		return m, func() tea.Msg { return BackMsg{} }
+	case "q", "backspace":
+		return m, func() tea.Msg { return BackMsg{} }
+	case "/":
+		m.prompting, m.input = true, ""
 	case "j", "down":
 		m.move(1)
 	case "k", "up":
@@ -538,9 +556,17 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 			m.toggleCurrent()
 		}
 	case "n":
-		m.jumpThread(1)
+		if m.query != "" {
+			m.searchNext(1)
+		} else {
+			m.jumpThread(1)
+		}
 	case "N":
-		m.jumpThread(-1)
+		if m.query != "" {
+			m.searchNext(-1)
+		} else {
+			m.jumpThread(-1)
+		}
 	case "t":
 		m.showTree = !m.showTree
 		m.rebuildKeepingCursor() // the layout may switch with the pane width
@@ -730,9 +756,14 @@ func (m Model) View() string {
 		b.WriteString("\n")
 	}
 
-	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · n/N comment · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
-	if m.status != "" {
+	footer := "q back · j/k move · ]f/[f file · ]h/[h hunk · / search · n/N comment · m viewed · s split · enter/za collapse · zA all · gc collapsed · t tree · o browser"
+	switch {
+	case m.prompting:
+		footer = "/" + m.input + "█"
+	case m.status != "":
 		footer = m.status
+	case m.query != "":
+		footer = m.searchStatus(false)
 	}
 	b.WriteString(style.Dim(ansi.Truncate(footer, m.width, "…")))
 	return b.String()

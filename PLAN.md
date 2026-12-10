@@ -107,8 +107,9 @@ Normalized inline position: `{Path, Side (Old/New), Line, HeadSHA, BaseSHA, Star
 | `j` / `k` | Move down / up a line |
 | `]f` / `[f` | Next / previous file |
 | `]h` / `[h` | Next / previous hunk |
-| `n` / `N` | Next / previous comment thread |
-| `/` | Search within the diff |
+| `n` / `N` | Next / previous search match while a search is active, otherwise next / previous comment thread |
+| `]c` / `[c` | Next / previous comment thread (always) |
+| `/` | Search file paths, diff lines and comments (smart-case; `esc` clears) |
 | `v` | Start a line-range selection (visual mode) |
 | `c` | Draft a comment on the current line or selection |
 | `C` | Draft a suggested change on the current line or selection |
@@ -238,7 +239,7 @@ accounts:
 - [x] Unified diff parser (full `git diff` and per-file hunks), file tree, scrollable diff
 - [x] Syntax highlighting (Chroma, GitHub light/dark colors) with tinted add/remove backgrounds
 - [x] Unified layout · [x] side-by-side toggle (`s`; needs a 100-column diff pane, `t` hides the tree to make room; the choice carries over to the next diff)
-- [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`) · [ ] search (`/`)
+- [x] Vim-style navigation for files and hunks (`]f`/`[f`, `]h`/`[h`, `gg`/`G`) · [x] threads (`n`/`N`, `]c`/`[c`) · [x] search (`/`, then `n`/`N`; expands collapsed files with matches)
 - [x] API diffs for all three forges (GitHub file list, GitLab MR diffs, Gitea `.diff`) · [ ] local clone path and automatic switching
 - [x] Existing inline threads shown at their lines (resolved threads folded, outdated ones under the file header, `enter` expands/folds)
 - [x] Marking files viewed (GitHub sync, local storage elsewhere; viewed files collapse and the cursor opens on the first file left to review)
