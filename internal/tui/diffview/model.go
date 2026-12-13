@@ -51,6 +51,8 @@ type Options struct {
 	Now func() time.Time
 	// Split starts in the side-by-side layout.
 	Split bool
+	// Wrap starts with long lines wrapped rather than cut off.
+	Wrap bool
 	// Viewed stores files marked viewed. Optional; nil keeps marks in
 	// memory only.
 	Viewed *state.Viewed
@@ -83,6 +85,7 @@ type row struct {
 	text   string // hunk header, note, or one display line of a thread
 	thread int    // index into Model.threads for rowThread
 	draft  int    // index into Model.review.Drafts for rowDraft
+	seg    int    // rowLine/rowPair: wrapped continuation row (0 = the line's first row)
 }
 
 // Model is the diff view.
@@ -120,6 +123,7 @@ type Model struct {
 	width, height  int
 	showTree       bool
 	split          bool   // side-by-side layout chosen (see splitActive)
+	wrap           bool   // long lines wrap onto continuation rows
 	prompting      bool   // typing a search in the footer
 	input          string // search prompt text
 	query          string // active search; n/N step through its matches
@@ -164,6 +168,7 @@ func New(opts Options) Model {
 		height:   max(opts.Height, 5),
 		showTree: true,
 		split:    opts.Split,
+		wrap:     opts.Wrap,
 		loading:  true,
 	}
 	m.loadDrafts()
@@ -214,7 +219,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.composer != nil {
 			m.composer.ta.SetWidth(max(20, m.width-2))
 		}
-		m.rebuildKeepingCursor() // thread text wraps to the width
+		m.rebuildKeepingCursor() // thread text and wrapped lines follow the width
 	case threadsMsg:
 		if msg.seq != m.seq {
 			return m, nil
@@ -462,13 +467,13 @@ func (m *Model) rebuild() {
 			}
 			if m.splitActive() {
 				for _, p := range pairLines(h.Lines) {
-					m.rows = append(m.rows, row{kind: rowPair, file: fi, hunk: hi, li: p[0], li2: p[1]})
+					m.appendSegments(row{kind: rowPair, file: fi, hunk: hi, li: p[0], li2: p[1]})
 					threadsAfter(p[0], p[1])
 				}
 				continue
 			}
 			for li, l := range h.Lines {
-				m.rows = append(m.rows, row{kind: rowLine, file: fi, hunk: hi, li: li, line: l})
+				m.appendSegments(row{kind: rowLine, file: fi, hunk: hi, li: li, line: l})
 				threadsAfter(li)
 			}
 		}
@@ -715,6 +720,8 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		m.rebuildKeepingCursor() // the layout may switch with the pane width
 	case "s":
 		m.toggleSplit()
+	case "w":
+		m.toggleWrap()
 	case "m":
 		cmd := m.toggleViewed()
 		return m, cmd
@@ -729,17 +736,24 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 
 func (m *Model) move(d int) {
 	m.cursor += d
+	if d > 0 { // past the rest of a wrapped line
+		for m.cursor < len(m.rows) && m.rows[m.cursor].seg > 0 {
+			m.cursor++
+		}
+	}
 	m.clamp()
 }
 
+// clamp keeps the cursor on a line's first row and scrolls so the whole
+// line under it is visible (as far as the pane allows).
 func (m *Model) clamp() {
-	m.cursor = max(0, min(m.cursor, len(m.rows)-1))
+	m.cursor = m.lineStart(max(0, min(m.cursor, len(m.rows)-1)))
 	rows := m.bodyRows()
 	if m.cursor < m.offset {
 		m.offset = m.cursor
 	}
-	if m.cursor >= m.offset+rows {
-		m.offset = m.cursor - rows + 1
+	if end := min(m.lineEnd(m.cursor), m.cursor+rows-1); end >= m.offset+rows {
+		m.offset = end - rows + 1
 	}
 	m.offset = max(0, min(m.offset, len(m.rows)-rows))
 }
@@ -956,9 +970,11 @@ func (m Model) renderPanes(rows int) []string {
 	}
 	diffLines := make([]string, 0, rows)
 	end := min(len(m.rows), m.offset+rows)
+	curEnd := m.lineEnd(m.cursor)
 	for i := m.offset; i < end; i++ {
-		line := m.renderRow(m.rows[i], dw, i == m.cursor)
-		if i != m.cursor && m.inSelection(i) {
+		atCursor := i >= m.cursor && i <= curEnd
+		line := m.renderRow(m.rows[i], dw, atCursor)
+		if !atCursor && m.inSelection(i) {
 			line = draftStyle.Render("▌") + ansi.TruncateLeft(line, 1, "")
 		}
 		diffLines = append(diffLines, line)
@@ -1092,23 +1108,24 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		styled = style.Dim(plain)
 	case rowLine:
 		l := r.line
-		oldN, newN, mark := "", "", " "
-		if l.Old > 0 {
-			oldN = fmt.Sprint(l.Old)
-		}
-		if l.New > 0 {
-			newN = fmt.Sprint(l.New)
-		}
+		mark := " "
 		switch l.Kind {
 		case diff.Add:
 			mark = "+"
 		case diff.Del:
 			mark = "-"
 		}
-		text := strings.ReplaceAll(l.Text, "\t", "    ")
-		gutter := fmt.Sprintf("%4s %4s ", oldN, newN)
-		plain = gutter + mark + text
+		text := expandTabs(l.Text)
+		gutter := unifiedGutter(l)
 		code := m.highlighted(r.file, r.hunk, r.li, text)
+		if m.wrap {
+			breaks := unifiedBreaks(l, w)
+			text, code = segment(text, breaks, r.seg), segment(code, breaks, r.seg)
+			if r.seg > 0 { // continuation: no line numbers or mark
+				gutter, mark = strings.Repeat(" ", len(gutter)), " "
+			}
+		}
+		plain = gutter + mark + text
 		markStyle := lipgloss.NewStyle()
 		switch l.Kind {
 		case diff.Add:

@@ -115,29 +115,33 @@ func (m *Model) toggleSplit() {
 
 // renderPair renders a side-by-side row: old | new.
 func (m Model) renderPair(r row, w int, selected bool) string {
-	half := (w - 1) / 2
-	lp, ls := m.renderHalf(r.file, r.hunk, r.li, half, true)
-	rp, rs := m.renderHalf(r.file, r.hunk, r.li2, w-1-half, false)
+	half, rest := splitWidths(w)
+	lp, ls := m.renderHalf(r.file, r.hunk, r.li, half, true, r.seg)
+	rp, rs := m.renderHalf(r.file, r.hunk, r.li2, rest, false, r.seg)
 	if selected {
-		return cursorSty.Render(pad(lp, half) + "│" + pad(rp, w-1-half))
+		return cursorSty.Render(pad(lp, half) + "│" + pad(rp, rest))
 	}
 	return ls + style.Dim("│") + rs
 }
 
 // renderHalf renders one side of a pair, padded to exactly w cells. The
 // gutter shows the old line number on the left and the new one on the
-// right.
-func (m Model) renderHalf(fi, hi, li, w int, left bool) (plain, styled string) {
+// right. With wrapping on, seg picks the wrapped segment to show; a side
+// with fewer segments than its partner is blank on the extra rows.
+func (m Model) renderHalf(fi, hi, li, w int, left bool, seg int) (plain, styled string) {
+	var breaks []int
+	if m.wrap {
+		breaks = m.halfBreaks(fi, hi, li, w, left)
+		if seg >= len(breaks) {
+			li = -1
+		}
+	}
 	if li < 0 {
 		blank := strings.Repeat(" ", w)
 		return blank, blank
 	}
 	f := m.files[fi]
 	l := f.Hunks[hi].Lines[li]
-	n := l.New
-	if left {
-		n = l.Old
-	}
 	mark := " "
 	markStyle := lipgloss.NewStyle()
 	switch l.Kind {
@@ -150,10 +154,16 @@ func (m Model) renderHalf(fi, hi, li, w int, left bool) (plain, styled string) {
 	if bg != nil {
 		markStyle = markStyle.Background(bg)
 	}
-	text := strings.ReplaceAll(l.Text, "\t", "    ")
-	gutter := fmt.Sprintf("%4d ", n)
-	plain = pad(gutter+mark+text, w)
+	text := expandTabs(l.Text)
+	gutter := halfGutter(l, left)
 	code := m.highlighted(fi, hi, li, text)
+	if m.wrap {
+		text, code = segment(text, breaks, seg), segment(code, breaks, seg)
+		if seg > 0 { // continuation: no line number or mark
+			gutter, mark = strings.Repeat(" ", len(gutter)), " "
+		}
+	}
+	plain = pad(gutter+mark+text, w)
 	styled = ansi.Truncate(style.Dim(gutter)+markStyle.Render(mark)+code, w, "")
 	if fill := w - ansi.StringWidth(styled); fill > 0 {
 		sp := lipgloss.NewStyle()

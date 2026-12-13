@@ -46,6 +46,8 @@ type Model struct {
 	dark   bool
 	// split is the diff layout last chosen.
 	split bool
+	// wrap is whether the diff view last wrapped long lines.
+	wrap bool
 	// profile is the terminal's color support, reported at startup.
 	profile colorprofile.Profile
 }
@@ -140,6 +142,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Profile:  m.profile,
 			Syntax:   m.opts.Syntax,
 			Split:    m.split,
+			Wrap:     m.wrap,
 			Now:      m.opts.Inbox.Now,
 			Viewed:   m.opts.Viewed,
 			Local:    m.opts.Local,
@@ -151,6 +154,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case diffview.BackMsg:
 		if m.diff != nil {
 			m.split = m.diff.Split() // remember the layout for the next diff
+			m.wrap = m.diff.Wrap()
 		}
 		m.diff = nil
 		return m, nil

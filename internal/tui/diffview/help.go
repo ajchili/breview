@@ -30,6 +30,7 @@ var helpSections = []struct {
 		{"gc", "jump to the collapsed group"},
 		{"m", "mark the file viewed / unviewed"},
 		{"s", "unified / side-by-side"},
+		{"w", "wrap / cut off long lines"},
 		{"t", "show / hide the file tree"},
 		{"E", "show the whole file / back to the diff (uses git)"},
 	}},

@@ -44,7 +44,7 @@ func (m Model) inSelection(i int) bool {
 	if a < 0 || !lineRow(m.rows[i]) {
 		return false
 	}
-	lo, hi := min(a, m.cursor), max(a, m.cursor)
+	lo, hi := min(a, m.cursor), m.lineEnd(max(a, m.cursor))
 	return i >= lo && i <= hi
 }
 

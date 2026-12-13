@@ -25,6 +25,9 @@ func smartMatcher(q string) func(string) bool {
 
 // rowText is the searchable text of a row.
 func (m Model) rowText(r row) string {
+	if r.seg > 0 {
+		return "" // continuation of a wrapped line: matched on its first row
+	}
 	switch r.kind {
 	case rowFile:
 		f := m.files[r.file]
