@@ -77,7 +77,7 @@ func (m Model) selectedRows() ([]row, error) {
 		if r.kind == rowFile || r.kind == rowHunk {
 			return nil, fmt.Errorf("a range must stay within one hunk")
 		}
-		if lineRow(r) {
+		if lineRow(r) && r.seg == 0 { // a wrapped line once, not per row
 			out = append(out, r)
 		}
 	}
