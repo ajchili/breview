@@ -73,6 +73,7 @@ const (
 	rowNote
 	rowThread
 	rowDraft // one display line of a pending draft comment
+	rowBlank // spacing around an expanded file; the cursor skips it
 )
 
 type row struct {
@@ -389,8 +390,15 @@ func (m *Model) rebuild() {
 			m.appendDraft(fi, di)
 		}
 	}
+	prevOpen := false
 	for _, fi := range m.order {
 		f := m.files[fi]
+		// A blank row sets expanded files apart from their neighbours;
+		// runs of collapsed files stay compact.
+		if len(m.rows) > 0 && (prevOpen || !m.collapsed[fi]) {
+			m.rows = append(m.rows, row{kind: rowBlank, file: fi})
+		}
+		prevOpen = !m.collapsed[fi]
 		m.rows = append(m.rows, row{kind: rowFile, file: fi})
 		if m.collapsed[fi] {
 			continue
@@ -736,21 +744,42 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 
 func (m *Model) move(d int) {
 	m.cursor += d
-	if d > 0 { // past the rest of a wrapped line
-		for m.cursor < len(m.rows) && m.rows[m.cursor].seg > 0 {
+	if d > 0 { // past the rest of a wrapped line, or spacing
+		for m.cursor < len(m.rows) && m.skipped(m.cursor) {
 			m.cursor++
+		}
+	} else {
+		for m.cursor > 0 && m.cursor < len(m.rows) && m.rows[m.cursor].kind == rowBlank {
+			m.cursor--
 		}
 	}
 	m.clamp()
 }
 
+// skipped reports whether the cursor never rests on row i: wrapped
+// continuation rows and blank spacing.
+func (m Model) skipped(i int) bool {
+	return m.rows[i].seg > 0 || m.rows[i].kind == rowBlank
+}
+
 // clamp keeps the cursor on a line's first row and scrolls so the whole
 // line under it is visible (as far as the pane allows).
 func (m *Model) clamp() {
-	m.cursor = m.lineStart(max(0, min(m.cursor, len(m.rows)-1)))
+	m.cursor = max(0, min(m.cursor, len(m.rows)-1))
+	// Off blank spacing: onto the file header below it, or back if none.
+	for m.cursor+1 < len(m.rows) && m.rows[m.cursor].kind == rowBlank {
+		m.cursor++
+	}
+	for m.cursor > 0 && m.rows[m.cursor].kind == rowBlank {
+		m.cursor--
+	}
+	m.cursor = m.lineStart(m.cursor)
 	rows := m.bodyRows()
 	if m.cursor < m.offset {
 		m.offset = m.cursor
+		if m.offset > 0 && m.rows[m.offset-1].kind == rowBlank {
+			m.offset-- // scrolling up onto a file: show the space above it
+		}
 	}
 	if end := min(m.lineEnd(m.cursor), m.cursor+rows-1); end >= m.offset+rows {
 		m.offset = end - rows + 1
@@ -1147,6 +1176,8 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		return m.renderPair(r, w, selected)
 	case rowDraft:
 		return m.renderDraftRow(r, w, selected)
+	case rowBlank:
+		return ""
 	case rowThread:
 		plain = strings.Repeat(" ", threadIndent) + "┃ " + r.text
 		bar := threadStyle.Render("┃ ")
