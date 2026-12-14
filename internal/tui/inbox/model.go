@@ -29,6 +29,9 @@ type Options struct {
 	OpenURL func(string) error
 	// Now returns the current time. Optional; defaults to time.Now.
 	Now func() time.Time
+	// LookupReview fetches the user's own review of a change; nil means
+	// unknown. Optional; without it no review status is shown.
+	LookupReview func(context.Context, forge.ChangeRef) (*forge.OwnReview, error)
 }
 
 // Model is the inbox view.
@@ -44,7 +47,20 @@ type Model struct {
 	refreshing bool
 	status     string
 	showHelp   bool
+
+	// Review lookups started by the latest refresh (generation gen).
+	gen     int
+	loading map[forge.ChangeRef]bool
+	failed  map[forge.ChangeRef]bool
+	total   int
+	// sems caps concurrent lookups per account (shared by model copies).
+	sems     map[string]chan struct{}
+	spin     int
+	spinning bool
 }
+
+// lookupsPerAccount caps concurrent review lookups against one account.
+const lookupsPerAccount = 6
 
 // OpenMsg asks the parent to show the detail view for a change.
 type OpenMsg struct{ Summary forge.ChangeSummary }
@@ -53,13 +69,20 @@ type fetchedMsg struct{ snap data.Snapshot }
 type openedMsg struct{ err error }
 type cacheSavedMsg struct{ err error }
 type tickMsg struct{}
+type spinMsg struct{}
+type reviewMsg struct {
+	gen    int
+	ref    forge.ChangeRef
+	review *forge.OwnReview
+	err    error
+}
 
 // New creates the model.
 func New(opts Options) Model {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	m := Model{opts: opts, snap: opts.Initial, width: 80, height: 24}
+	m := Model{opts: opts, snap: opts.Initial, width: 80, height: 24, sems: map[string]chan struct{}{}}
 	m.items = m.snap.Items(m.sort)
 	return m
 }
@@ -99,10 +122,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.status = ""
 		}
-		if m.opts.SaveCache != nil {
-			snap, save := m.snap, m.opts.SaveCache
-			return m, func() tea.Msg { return cacheSavedMsg{save(snap)} }
+		if cmd := m.lookupReviews(msg.snap); cmd != nil {
+			return m, cmd // the cache is saved once the lookups finish
 		}
+		return m, m.saveCmd()
+
+	case reviewMsg:
+		if msg.gen != m.gen || !m.loading[msg.ref] {
+			return m, nil // from an earlier refresh
+		}
+		delete(m.loading, msg.ref)
+		switch {
+		case msg.err != nil:
+			m.failed[msg.ref] = true // keep any earlier result
+		case msg.review != nil:
+			m.snap = m.snap.WithOwnReview(msg.ref, msg.review)
+			m.setItems(m.selectedRef())
+		}
+		if len(m.loading) == 0 {
+			return m, m.saveCmd()
+		}
+
+	case spinMsg:
+		m.spin++
+		if len(m.loading) == 0 {
+			m.spinning = false
+			return m, nil
+		}
+		return m, spinTick()
 
 	case cacheSavedMsg:
 		if msg.err != nil {
@@ -118,6 +165,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 	}
 	return m, nil
+}
+
+func (m Model) saveCmd() tea.Cmd {
+	if m.opts.SaveCache == nil {
+		return nil
+	}
+	snap, save := m.snap, m.opts.SaveCache
+	return func() tea.Msg { return cacheSavedMsg{save(snap)} }
+}
+
+func spinTick() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinMsg{} })
+}
+
+// lookupReviews starts a review lookup for every change in the accounts
+// that just refreshed successfully.
+func (m *Model) lookupReviews(fresh data.Snapshot) tea.Cmd {
+	if m.opts.LookupReview == nil {
+		return nil
+	}
+	m.gen++
+	m.loading, m.failed = map[forge.ChangeRef]bool{}, map[forge.ChangeRef]bool{}
+	var cmds []tea.Cmd
+	for _, r := range fresh.Results {
+		if r.Err != "" {
+			continue
+		}
+		sem, ok := m.sems[r.Account]
+		if !ok {
+			sem = make(chan struct{}, lookupsPerAccount)
+			m.sems[r.Account] = sem
+		}
+		for _, it := range r.Items {
+			if m.loading[it.Ref] {
+				continue
+			}
+			m.loading[it.Ref] = true
+			gen, ref, lookup := m.gen, it.Ref, m.opts.LookupReview
+			cmds = append(cmds, func() tea.Msg {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				rv, err := lookup(context.Background(), ref)
+				return reviewMsg{gen, ref, rv, err}
+			})
+		}
+	}
+	m.total = len(m.loading)
+	if len(cmds) == 0 {
+		return nil
+	}
+	if !m.spinning {
+		m.spinning = true
+		cmds = append(cmds, spinTick())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -222,6 +324,7 @@ func (m Model) footerLines() []string {
 		lines = append(lines,
 			style.Dim("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
 			style.Dim("enter open · o open in browser · r refresh · s cycle sort · q quit"),
+			reviewLegend(),
 		)
 	} else {
 		lines = append(lines, style.Dim("enter open · r refresh · s sort · ? help · q quit"))
@@ -240,6 +343,15 @@ var (
 	selectedStyle = lipgloss.NewStyle().Reverse(true)
 	refStyle      = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
 	accountStyle  = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
+	// Review marks: bold, each its own color, so they read at a glance.
+	approvedStyle  = lipgloss.NewStyle().Foreground(lipgloss.BrightGreen).Bold(true)
+	changesStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightRed).Bold(true)
+	commentedStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightBlue).Bold(true)
+	pendingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
+	dismissedStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Bold(true)
+	outdatedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange
+	loadingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
+	failedStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightMagenta).Bold(true)
 )
 
 // View renders the inbox.
@@ -251,6 +363,8 @@ func (m Model) View() tea.View {
 	switch fetched := m.snap.OldestFetch(); {
 	case m.refreshing:
 		right = "refreshing…"
+	case len(m.loading) > 0:
+		right = fmt.Sprintf("checking reviews %d/%d…", m.total-len(m.loading), m.total)
 	case fetched.IsZero():
 		right = "not fetched"
 	default:
@@ -293,8 +407,8 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 		acctW = max(acctW, ansi.StringWidth(it.Ref.Account))
 	}
 	refW, authorW, acctW = min(refW, 40), min(authorW, 16), min(acctW, 14)
-	const ageW, gaps = 4, 4
-	titleW := max(10, m.width-2-refW-authorW-acctW-ageW-gaps)
+	const markW, ageW, gaps = 2, 4, 5
+	titleW := max(10, m.width-2-refW-markW-authorW-acctW-ageW-gaps)
 
 	now := m.opts.Now()
 	out := make([]string, 0, len(items))
@@ -303,27 +417,100 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 		if it.Draft {
 			title = "[draft] " + title
 		}
+		mark := m.reviewMark(it)
 		cells := []string{
 			fit(it.Ref.String(), refW),
+			mark.text(),
 			fit(title, titleW),
 			fit("@"+it.Author, authorW),
 			fit(age(now.Sub(it.UpdatedAt)), ageW),
 			fit(it.Ref.Account, acctW),
 		}
 		if i == selected {
-			out = append(out, selectedStyle.Render("› "+strings.Join(cells, " ")))
+			// The mark keeps its color; reversing it would hide it.
+			out = append(out, selectedStyle.Render("› "+cells[0])+" "+mark.render()+
+				selectedStyle.Render(" "+strings.Join(cells[2:], " ")))
 			continue
 		}
 		cells[0] = refStyle.Render(cells[0])
+		cells[1] = mark.render()
 		if it.Draft {
-			cells[1] = style.Dim(cells[1])
+			cells[2] = style.Dim(cells[2])
 		}
-		cells[2] = style.Dim(cells[2])
 		cells[3] = style.Dim(cells[3])
-		cells[4] = accountStyle.Render(cells[4])
+		cells[4] = style.Dim(cells[4])
+		cells[5] = accountStyle.Render(cells[5])
 		out = append(out, "  "+strings.Join(cells, " "))
 	}
 	return out
+}
+
+// reviewLegend explains the review marks, each in its own color.
+func reviewLegend() string {
+	parts := []string{
+		pendingStyle.Render("○") + style.Dim(" not reviewed"),
+		approvedStyle.Render("✓") + style.Dim(" approved"),
+		changesStyle.Render("✗") + style.Dim(" changes requested"),
+		commentedStyle.Render("●") + style.Dim(" commented"),
+		dismissedStyle.Render("–") + style.Dim(" dismissed"),
+		outdatedStyle.Render("↻") + style.Dim(" new commits since"),
+		loadingStyle.Render(spinnerFrames[0]) + style.Dim(" checking"),
+		failedStyle.Render("?") + style.Dim(" check failed"),
+	}
+	return style.Dim("you: ") + strings.Join(parts, style.Dim(" · "))
+}
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// mark is the two-cell review status before a title: the user's verdict,
+// then ↻ if commits were pushed after it.
+type mark struct {
+	glyph    string
+	paint    func(string) string
+	outdated bool
+}
+
+func (k mark) text() string {
+	if k.outdated {
+		return k.glyph + "↻"
+	}
+	return k.glyph + " "
+}
+
+func (k mark) render() string {
+	if k.outdated {
+		return k.paint(k.glyph) + outdatedStyle.Render("↻")
+	}
+	return k.paint(k.glyph) + " "
+}
+
+func paint(st lipgloss.Style) func(string) string {
+	return func(s string) string { return st.Render(s) }
+}
+
+func (m Model) reviewMark(it forge.ChangeSummary) mark {
+	switch {
+	case m.loading[it.Ref]:
+		return mark{glyph: spinnerFrames[m.spin%len(spinnerFrames)], paint: paint(loadingStyle)}
+	case it.MyReview == nil && m.failed[it.Ref]:
+		return mark{glyph: "?", paint: paint(failedStyle)}
+	case it.MyReview == nil:
+		return mark{glyph: " ", paint: func(s string) string { return s }}
+	}
+	k := mark{outdated: it.MyReview.Outdated}
+	switch it.MyReview.State {
+	case forge.ReviewApproved:
+		k.glyph, k.paint = "✓", paint(approvedStyle)
+	case forge.ReviewChangesRequested:
+		k.glyph, k.paint = "✗", paint(changesStyle)
+	case forge.ReviewCommented:
+		k.glyph, k.paint = "●", paint(commentedStyle)
+	case forge.ReviewDismissed:
+		k.glyph, k.paint = "–", paint(dismissedStyle)
+	default:
+		k.glyph, k.paint = "○", paint(pendingStyle)
+	}
+	return k
 }
 
 // fit truncates or pads s to exactly w cells.

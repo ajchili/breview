@@ -59,6 +59,41 @@ func Fetch(ctx context.Context, provs []forge.Provider, now func() time.Time) Sn
 	return Snapshot{Results: results}
 }
 
+// LookupOwnReview fetches the account user's own review of a change. The
+// review-requested lists don't say whether the user already reviewed:
+// GitLab keeps approved MRs in the list, and GitHub and Gitea keep PRs
+// requested from the user's team. It returns nil when the account's
+// username isn't known.
+func LookupOwnReview(ctx context.Context, p forge.Provider, ref forge.ChangeRef) (*forge.OwnReview, error) {
+	me := p.Account().Username
+	if me == "" {
+		return nil, nil
+	}
+	c, err := p.GetChange(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	r := forge.OwnReviewOf(c.Reviewers, me)
+	return &r, nil
+}
+
+// WithOwnReview returns a copy of s with the user's review recorded on ref.
+// s itself is left alone: it may be being saved concurrently.
+func (s Snapshot) WithOwnReview(ref forge.ChangeRef, r *forge.OwnReview) Snapshot {
+	out := Snapshot{Results: slices.Clone(s.Results)}
+	for i := range out.Results {
+		items := out.Results[i].Items
+		j := slices.IndexFunc(items, func(it forge.ChangeSummary) bool { return it.Ref == ref })
+		if j < 0 {
+			continue
+		}
+		items = slices.Clone(items)
+		items[j].MyReview = r
+		out.Results[i].Items = items
+	}
+	return out
+}
+
 // Merge combines a fresh fetch with the previous snapshot. For accounts whose
 // fetch failed, the previous items and timestamp are kept (marked with the
 // new error), so a flaky host doesn't empty its part of the inbox. Accounts
@@ -70,9 +105,21 @@ func Merge(prev, next Snapshot) Snapshot {
 	}
 	out := Snapshot{Results: make([]AccountResult, len(next.Results))}
 	for i, r := range next.Results {
-		if r.Err != "" {
-			if o, ok := old[r.Account]; ok {
-				r.Items, r.FetchedAt = o.Items, o.FetchedAt
+		o, ok := old[r.Account]
+		switch {
+		case !ok:
+		case r.Err != "":
+			r.Items, r.FetchedAt = o.Items, o.FetchedAt
+		default:
+			// Keep known reviews until they're looked up again.
+			mine := map[forge.ChangeRef]*forge.OwnReview{}
+			for _, it := range o.Items {
+				mine[it.Ref] = it.MyReview
+			}
+			for j := range r.Items {
+				if r.Items[j].MyReview == nil {
+					r.Items[j].MyReview = mine[r.Items[j].Ref]
+				}
 			}
 		}
 		out.Results[i] = r
@@ -162,7 +209,7 @@ func DefaultCachePath() (string, error) {
 	return filepath.Join(dir, "breview", "inbox.json"), nil
 }
 
-const cacheVersion = 1
+const cacheVersion = 2 // 2: MyReview became an object
 
 type cacheFile struct {
 	Version  int      `json:"version"`

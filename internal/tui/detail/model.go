@@ -200,15 +200,16 @@ const headerRows, footerRows = 2, 1
 func (m Model) bodyRows() int { return max(1, m.height-headerRows-footerRows) }
 
 var (
-	boldStyle    = lipgloss.NewStyle().Bold(true)
-	dimStyle     = lipgloss.NewStyle().Faint(true)
-	refStyle     = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
-	sectionStyle = lipgloss.NewStyle().Bold(true).Underline(true)
-	greenStyle   = lipgloss.NewStyle().Foreground(lipgloss.Green)
-	redStyle     = lipgloss.NewStyle().Foreground(lipgloss.Red)
-	yellowStyle  = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
-	purpleStyle  = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
-	badgeStyle   = lipgloss.NewStyle().Padding(0, 1).Bold(true)
+	boldStyle     = lipgloss.NewStyle().Bold(true)
+	dimStyle      = lipgloss.NewStyle().Faint(true)
+	refStyle      = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
+	sectionStyle  = lipgloss.NewStyle().Bold(true).Underline(true)
+	greenStyle    = lipgloss.NewStyle().Foreground(lipgloss.Green)
+	redStyle      = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	yellowStyle   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
+	outdatedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange, as in the inbox
+	purpleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
+	badgeStyle    = lipgloss.NewStyle().Padding(0, 1).Bold(true)
 )
 
 // rebuild regenerates the scrollable content after data or size changes.
@@ -305,7 +306,11 @@ func (m Model) reviewerLines(c *forge.Change) []string {
 		if r.Name == me && !r.Team {
 			label += " (you)"
 		}
-		out = append(out, fmt.Sprintf("  %s %s %s", iconSty.Render(icon), fitW(name, min(w+5, 30)), style.Dim(label)))
+		line := fmt.Sprintf("  %s %s %s", iconSty.Render(icon), fitW(name, min(w+5, 30)), style.Dim(label))
+		if r.Outdated {
+			line += style.Dim(" · ") + outdatedStyle.Render("↻ new commits since")
+		}
+		out = append(out, line)
 	}
 	return out
 }

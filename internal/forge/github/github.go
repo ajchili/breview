@@ -119,7 +119,7 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 			if !ok {
 				continue
 			}
-			events = append(events, forge.ReviewEvent{User: r.GetUser().GetLogin(), State: st, At: r.GetSubmittedAt().Time})
+			events = append(events, forge.ReviewEvent{User: r.GetUser().GetLogin(), State: st, At: r.GetSubmittedAt().Time, Commit: r.GetCommitID()})
 		}
 		if resp.NextPage == 0 {
 			break
@@ -156,6 +156,7 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 		ChangedFiles: pr.GetChangedFiles(),
 		Reviewers:    forge.MergeReviewers(users, teams, events),
 	}
+	forge.MarkOutdated(c.Reviewers, c.HeadSHA)
 	switch {
 	case pr.GetMerged():
 		c.State = forge.StateMerged

@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +72,71 @@ func TestRendersCachedItemsAndAge(t *testing.T) {
 	}
 	if strings.Index(out, "o/a#1") > strings.Index(out, "o/b#2") {
 		t.Error("most recently updated should be first")
+	}
+}
+
+func own(st forge.ReviewState, outdated bool) *forge.OwnReview {
+	return &forge.OwnReview{State: st, Outdated: outdated}
+}
+
+func TestMarksMyReview(t *testing.T) {
+	var items []forge.ChangeSummary
+	for i, r := range []*forge.OwnReview{
+		own(forge.ReviewApproved, false),
+		own(forge.ReviewApproved, true),
+		own(forge.ReviewChangesRequested, false),
+		own(forge.ReviewPending, false),
+		nil,
+	} {
+		it := change("work", fmt.Sprintf("o/%c", 'a'+i), int64(i+1), time.Duration(i+1)*time.Hour)
+		it.MyReview = r
+		items = append(items, it)
+	}
+	m := newModel(snapshot(items...), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	out := plain(m)
+	for _, want := range []string{"✓  Change o/a", "✓↻ Change o/b", "✗  Change o/c", "○  Change o/d", "   Change o/e"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestLooksUpReviewsAfterRefresh(t *testing.T) {
+	fresh := snapshot(change("work", "o/a", 1, time.Hour), change("work", "o/b", 2, 2*time.Hour))
+	block := make(chan struct{})
+	m := New(Options{
+		Fetch: func(context.Context) data.Snapshot { return fresh },
+		Now:   func() time.Time { return t0 },
+		LookupReview: func(_ context.Context, ref forge.ChangeRef) (*forge.OwnReview, error) {
+			<-block
+			if ref.Number == 2 {
+				return nil, errors.New("boom")
+			}
+			return own(forge.ReviewApproved, true), nil
+		},
+	})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	m, cmd := send(t, m, fetchedMsg{fresh})
+	if cmd == nil {
+		t.Fatal("want lookup commands")
+	}
+	out := plain(m)
+	if !strings.Contains(out, "checking reviews 0/2") || !strings.Contains(out, spinnerFrames[0]+"  Change o/a") {
+		t.Errorf("want loading state:\n%s", out)
+	}
+	close(block)
+	m, _ = send(t, m,
+		reviewMsg{gen: m.gen, ref: fresh.Results[0].Items[0].Ref, review: own(forge.ReviewApproved, true)},
+		reviewMsg{gen: m.gen - 1, ref: fresh.Results[0].Items[1].Ref, review: own(forge.ReviewApproved, false)}, // stale
+	)
+	if out := plain(m); !strings.Contains(out, "✓↻ Change o/a") || !strings.Contains(out, "checking reviews 1/2") {
+		t.Errorf("after first lookup:\n%s", out)
+	}
+	m, _ = send(t, m, reviewMsg{gen: m.gen, ref: fresh.Results[0].Items[1].Ref, err: errors.New("boom")})
+	out = plain(m)
+	if !strings.Contains(out, "?  Change o/b") || strings.Contains(out, "checking reviews") {
+		t.Errorf("after failed lookup:\n%s", out)
 	}
 }
 
@@ -196,5 +263,26 @@ func TestAge(t *testing.T) {
 		if got := age(d); got != want {
 			t.Errorf("age(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestReviewMarksAreColored(t *testing.T) {
+	a := change("work", "o/a", 1, time.Hour)
+	a.MyReview = own(forge.ReviewApproved, true)
+	b := change("work", "o/b", 2, 2*time.Hour)
+	b.MyReview = own(forge.ReviewChangesRequested, false)
+	m := newModel(snapshot(a, b), nil) // o/a is selected
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	raw := m.View().Content
+	for _, want := range []string{
+		approvedStyle.Render("✓") + outdatedStyle.Render("↻"), // selected row keeps its colors
+		changesStyle.Render("✗"),
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("view missing colored %q", ansi.Strip(want))
+		}
+	}
+	if approvedStyle.Render("✓") == "✓" {
+		t.Error("styles render no color")
 	}
 }

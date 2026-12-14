@@ -42,6 +42,9 @@ type ChangeSummary struct {
 	Draft     bool      `json:"draft,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// MyReview is the account user's own review; nil until the inbox looks
+	// it up (ListReviewRequested doesn't set it).
+	MyReview *OwnReview `json:"my_review,omitempty"`
 }
 
 // Provider is the per-account interface to a forge. It grows with each

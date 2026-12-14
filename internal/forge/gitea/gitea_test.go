@@ -86,7 +86,7 @@ func TestGetChangeAndChecks(t *testing.T) {
 				"requested_reviewers":[{"login":"carol"}],"requested_reviewers_teams":[{"name":"devs"}]}`)
 		case "/api/v1/repos/team/app/pulls/4/reviews":
 			fmt.Fprint(w, `[{"user":{"login":"carol"},"state":"REQUEST_REVIEW"},
-				{"user":{"login":"bob"},"state":"REQUEST_CHANGES","submitted_at":"2026-12-01T00:00:00Z"},
+				{"user":{"login":"bob"},"state":"REQUEST_CHANGES","commit_id":"h1","submitted_at":"2026-12-01T00:00:00Z"},
 				{"user":{"login":"dan"},"state":"APPROVED","dismissed":true,"submitted_at":"2026-12-01T00:00:00Z"}]`)
 		case "/api/v1/repos/team/app/commits/h1/status":
 			fmt.Fprint(w, `{"statuses":[{"context":"ci / build","status":"success"},{"context":"ci / test","status":"warning"}]}`)
@@ -110,6 +110,9 @@ func TestGetChangeAndChecks(t *testing.T) {
 	got := map[string]forge.ReviewState{}
 	for _, r := range c.Reviewers {
 		got[r.Name] = r.State
+		if r.Outdated {
+			t.Errorf("%s: review on the head commit marked outdated", r.Name)
+		}
 	}
 	want := map[string]forge.ReviewState{"carol": forge.ReviewPending, "devs": forge.ReviewPending, "bob": forge.ReviewChangesRequested, "dan": forge.ReviewDismissed}
 	if len(got) != len(want) {

@@ -92,6 +92,16 @@ func TestGetChangeAndChecks(t *testing.T) {
 				{"user":{"username":"dave"},"state":"reviewed"}]`)
 		case "/api/v4/projects/group%2Fproj/merge_requests/12/approvals":
 			fmt.Fprint(w, `{"approved_by":[{"user":{"username":"erin"}}]}`)
+		case "/api/v4/projects/group%2Fproj/merge_requests/12/versions":
+			fmt.Fprint(w, `[{"id":2,"created_at":"2026-12-05T00:00:00Z"},{"id":1,"created_at":"2026-12-01T00:00:00Z"}]`)
+		case "/api/v4/projects/group%2Fproj/merge_requests/12/notes":
+			if r.URL.Query().Get("sort") != "desc" {
+				t.Errorf("notes query = %s", r.URL.RawQuery)
+			}
+			fmt.Fprint(w, `[
+				{"system":true,"body":"approved this merge request","author":{"username":"erin"},"created_at":"2026-12-06T00:00:00Z"},
+				{"system":false,"body":"approved this merge request","author":{"username":"bob"},"created_at":"2026-12-06T00:00:00Z"},
+				{"system":true,"body":"requested changes","author":{"username":"bob"},"created_at":"2026-12-02T00:00:00Z"}]`)
 		case "/api/v4/projects/group%2Fproj/pipelines/99/jobs":
 			fmt.Fprint(w, `[{"name":"build","status":"success","stage":"build"},
 				{"name":"flaky","status":"failed","stage":"test","allow_failure":true},
@@ -127,6 +137,12 @@ func TestGetChangeAndChecks(t *testing.T) {
 	}
 	for i := range want {
 		if c.Reviewers[i].Name != want[i].Name || c.Reviewers[i].State != want[i].State {
+			t.Errorf("[%d] = %+v, want %+v", i, c.Reviewers[i], want[i])
+		}
+	}
+	// bob requested changes before the latest push; erin approved after it.
+	for i, outdated := range []bool{true, false, false, false} {
+		if c.Reviewers[i].Outdated != outdated {
 			t.Errorf("[%d] = %+v, want %+v", i, c.Reviewers[i], want[i])
 		}
 	}

@@ -86,7 +86,7 @@ func TestGetChangeAndChecks(t *testing.T) {
 				"labels":[{"name":"bug"}],"additions":10,"deletions":2,"changed_files":3,
 				"requested_reviewers":[{"login":"carol"}],"requested_teams":[{"slug":"core"}]}`)
 		case "/api/v3/repos/o/r/pulls/7/reviews":
-			fmt.Fprint(w, `[{"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-12-01T00:00:00Z"},
+			fmt.Fprint(w, `[{"user":{"login":"bob"},"state":"APPROVED","commit_id":"h0","submitted_at":"2026-12-01T00:00:00Z"},
 				{"user":{"login":"me"},"state":"PENDING"}]`)
 		case "/api/v3/repos/o/r/commits/h1/check-runs":
 			fmt.Fprint(w, `{"total_count":3,"check_runs":[
@@ -117,7 +117,7 @@ func TestGetChangeAndChecks(t *testing.T) {
 		t.Errorf("change = %+v", c)
 	}
 	if len(c.Reviewers) != 3 || c.Reviewers[0].Name != "carol" || !c.Reviewers[1].Team ||
-		c.Reviewers[2].Name != "bob" || c.Reviewers[2].State != forge.ReviewApproved {
+		c.Reviewers[2].Name != "bob" || c.Reviewers[2].State != forge.ReviewApproved || !c.Reviewers[2].Outdated {
 		t.Errorf("reviewers = %+v", c.Reviewers)
 	}
 

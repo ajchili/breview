@@ -53,13 +53,19 @@ type Reviewer struct {
 	Team   bool
 	State  ReviewState
 	Latest time.Time // time of the review that set State; zero if pending
+	// Commit is the head commit the review that set State was given on, if
+	// the forge reports it.
+	Commit string
+	// Outdated is true when commits were pushed after that review.
+	Outdated bool
 }
 
 // ReviewEvent is one submitted review, used to compute reviewer states.
 type ReviewEvent struct {
-	User  string
-	State ReviewState
-	At    time.Time
+	User   string
+	State  ReviewState
+	At     time.Time
+	Commit string // head commit reviewed; may be empty
 }
 
 // MergeReviewers combines outstanding review requests with submitted reviews
@@ -104,11 +110,39 @@ func MergeReviewers(requested []string, requestedTeams []string, events []Review
 		rDecisive := r.State != ReviewCommented && r.State != ReviewPending
 		if decisive || !rDecisive {
 			if !e.At.Before(r.Latest) {
-				r.State, r.Latest = e.State, e.At
+				r.State, r.Latest, r.Commit = e.State, e.At, e.Commit
 			}
 		}
 	}
 	return out
+}
+
+// MarkOutdated flags reviews given on a commit other than head.
+func MarkOutdated(reviewers []Reviewer, head string) {
+	for i := range reviewers {
+		r := &reviewers[i]
+		r.Outdated = head != "" && r.Commit != "" && r.Commit != head && r.State != ReviewPending
+	}
+}
+
+// OwnReview is the account user's own review of a change.
+type OwnReview struct {
+	// State is ReviewPending when they haven't reviewed (or were asked to
+	// review again).
+	State ReviewState `json:"state"`
+	// Outdated is true when commits were pushed after their review.
+	Outdated bool `json:"outdated,omitempty"`
+}
+
+// OwnReviewOf returns user's review among reviewers. A user who isn't listed
+// (e.g. only their team was asked) hasn't reviewed. Teams are ignored.
+func OwnReviewOf(reviewers []Reviewer, user string) OwnReview {
+	for _, r := range reviewers {
+		if !r.Team && r.Name == user {
+			return OwnReview{State: r.State, Outdated: r.Outdated}
+		}
+	}
+	return OwnReview{State: ReviewPending}
 }
 
 // CheckStatus is a CI job's normalized state.

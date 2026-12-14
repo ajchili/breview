@@ -51,3 +51,27 @@ func TestCheckCounts(t *testing.T) {
 		t.Errorf("counts = %v", n)
 	}
 }
+
+func TestMarkOutdatedAndOwnReview(t *testing.T) {
+	rs := MergeReviewers([]string{"carol"}, nil, []ReviewEvent{
+		{User: "me", State: ReviewApproved, Commit: "old"},
+		{User: "bob", State: ReviewApproved, Commit: "head"},
+		{User: "dan", State: ReviewCommented}, // no commit reported
+		{User: "carol", State: ReviewApproved, Commit: "old"},
+	})
+	MarkOutdated(rs, "head")
+	got := map[string]bool{}
+	for _, r := range rs {
+		got[r.Name] = r.Outdated
+	}
+	// carol was asked again, so she's pending, not outdated.
+	if !got["me"] || got["bob"] || got["dan"] || got["carol"] {
+		t.Errorf("outdated = %v", got)
+	}
+	if r := OwnReviewOf(rs, "me"); r != (OwnReview{State: ReviewApproved, Outdated: true}) {
+		t.Errorf("me = %+v", r)
+	}
+	if r := OwnReviewOf(append(rs, Reviewer{Name: "zed", Team: true, State: ReviewApproved}), "zed"); r.State != ReviewPending {
+		t.Errorf("unlisted user / team = %+v", r)
+	}
+}

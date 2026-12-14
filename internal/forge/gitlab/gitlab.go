@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	gl "gitlab.com/gitlab-org/api/client-go"
 	"golang.org/x/oauth2"
@@ -184,6 +186,7 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 	if c.HeadSHA == "" {
 		c.HeadSHA = mr.SHA
 	}
+	p.markOutdated(ctx, ref, c.Reviewers)
 	if n, err := strconv.Atoi(mr.ChangesCount); err == nil {
 		c.ChangedFiles = n // "1000+" for huge MRs stays unknown
 	}
@@ -256,6 +259,62 @@ func gitlabReviewers(assigned []*gl.BasicUser, states []*gl.MergeRequestReviewer
 		}
 	}
 	return out
+}
+
+// markOutdated flags approvals and change requests made before the MR's
+// latest push. GitLab doesn't record which commit a review was given on, so
+// this compares the time of each reviewer's latest "approved" / "requested
+// changes" system note with the newest diff version. It's best effort: on
+// any error the reviewers are left as they are.
+func (p *Provider) markOutdated(ctx context.Context, ref forge.ChangeRef, reviewers []forge.Reviewer) {
+	decided := func(r forge.Reviewer) bool {
+		return r.State == forge.ReviewApproved || r.State == forge.ReviewChangesRequested
+	}
+	if !slices.ContainsFunc(reviewers, decided) {
+		return
+	}
+	versions, _, err := p.client.MergeRequests.GetMergeRequestDiffVersions(ref.Repo, ref.Number,
+		&gl.GetMergeRequestDiffVersionsOptions{ListOptions: gl.ListOptions{PerPage: 100}}, gl.WithContext(ctx))
+	if err != nil {
+		return
+	}
+	var pushed time.Time
+	for _, v := range versions {
+		if v.CreatedAt != nil && v.CreatedAt.After(pushed) {
+			pushed = *v.CreatedAt
+		}
+	}
+	if pushed.IsZero() {
+		return
+	}
+	notes, _, err := p.client.Notes.ListMergeRequestNotes(ref.Repo, ref.Number, &gl.ListMergeRequestNotesOptions{
+		ListOptions: gl.ListOptions{PerPage: 100},
+		OrderBy:     gl.Ptr("created_at"),
+		Sort:        gl.Ptr("desc"),
+	}, gl.WithContext(ctx))
+	if err != nil {
+		return
+	}
+	reviewedAt := map[string]time.Time{}
+	for _, n := range notes {
+		if !n.System || n.CreatedAt == nil || !isReviewNote(n.Body) {
+			continue
+		}
+		if _, ok := reviewedAt[n.Author.Username]; !ok { // newest first
+			reviewedAt[n.Author.Username] = *n.CreatedAt
+		}
+	}
+	for i := range reviewers {
+		r := &reviewers[i]
+		at, ok := reviewedAt[r.Name]
+		r.Outdated = decided(*r) && ok && pushed.After(at)
+	}
+}
+
+// isReviewNote reports whether a system note records an approval or a
+// change request.
+func isReviewNote(body string) bool {
+	return strings.HasPrefix(body, "approved this merge request") || strings.HasPrefix(body, "requested changes")
 }
 
 // GetChecks implements forge.Provider using the merge request's head

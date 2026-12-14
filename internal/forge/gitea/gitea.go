@@ -185,6 +185,7 @@ type review struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	State       string    `json:"state"`
+	CommitID    string    `json:"commit_id"`
 	Dismissed   bool      `json:"dismissed"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
@@ -214,7 +215,7 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 		for _, r := range reviews {
 			st, ok := reviewState(r.State, r.Dismissed)
 			if ok {
-				events = append(events, forge.ReviewEvent{User: r.User.Login, State: st, At: r.SubmittedAt})
+				events = append(events, forge.ReviewEvent{User: r.User.Login, State: st, At: r.SubmittedAt, Commit: r.CommitID})
 			}
 		}
 		if len(reviews) < pageSize {
@@ -254,6 +255,7 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 	if c.BaseSHA == "" {
 		c.BaseSHA = pr.Base.SHA
 	}
+	forge.MarkOutdated(c.Reviewers, c.HeadSHA)
 	switch {
 	case pr.Merged:
 		c.State = forge.StateMerged

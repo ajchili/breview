@@ -154,6 +154,13 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
 			SaveCache: func(s inbox.Snapshot) error { return inbox.SaveCache(cachePath, s) },
 			OpenURL:   browser.Open,
+			LookupReview: func(ctx context.Context, ref forge.ChangeRef) (*forge.OwnReview, error) {
+				p, ok := byName[ref.Account]
+				if !ok {
+					return nil, nil
+				}
+				return inbox.LookupOwnReview(ctx, p, ref)
+			},
 		},
 	}
 	// The git fallback for oversized diffs needs git; without it those

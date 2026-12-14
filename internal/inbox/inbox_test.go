@@ -14,17 +14,24 @@ import (
 )
 
 type fakeProvider struct {
-	name  string
-	items []forge.ChangeSummary
-	err   error
+	name    string
+	user    string
+	items   []forge.ChangeSummary
+	changes map[int64]*forge.Change
+	err     error
 }
 
-func (f fakeProvider) Account() config.Account { return config.Account{Name: f.name} }
+func (f fakeProvider) Account() config.Account {
+	return config.Account{Name: f.name, Username: f.user}
+}
 func (f fakeProvider) ListReviewRequested(context.Context) ([]forge.ChangeSummary, error) {
 	return f.items, f.err
 }
-func (f fakeProvider) GetChange(context.Context, forge.ChangeRef) (*forge.Change, error) {
-	return nil, f.err
+func (f fakeProvider) GetChange(_ context.Context, ref forge.ChangeRef) (*forge.Change, error) {
+	if c, ok := f.changes[ref.Number]; ok {
+		return c, nil
+	}
+	return nil, errors.New("no such change")
 }
 func (f fakeProvider) GetChecks(context.Context, forge.ChangeRef, string) ([]forge.Check, error) {
 	return nil, f.err
@@ -57,6 +64,48 @@ func TestFetchIsolatesFailures(t *testing.T) {
 	}
 	if errs := snap.Errors(); len(errs) != 1 || errs[0] != "b: boom" {
 		t.Errorf("errors = %v", errs)
+	}
+}
+
+func TestLookupOwnReview(t *testing.T) {
+	p := fakeProvider{name: "a", user: "me", changes: map[int64]*forge.Change{
+		1: {Reviewers: []forge.Reviewer{{Name: "me", State: forge.ReviewApproved, Outdated: true}}},
+		2: {Reviewers: []forge.Reviewer{{Name: "bob", State: forge.ReviewApproved}}},
+	}}
+	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
+	ctx := context.Background()
+	if r, err := LookupOwnReview(ctx, p, ref(1)); err != nil || *r != (forge.OwnReview{State: forge.ReviewApproved, Outdated: true}) {
+		t.Errorf("1 = %+v, %v", r, err)
+	}
+	if r, err := LookupOwnReview(ctx, p, ref(2)); err != nil || r.State != forge.ReviewPending {
+		t.Errorf("2 = %+v, %v", r, err)
+	}
+	if _, err := LookupOwnReview(ctx, p, ref(3)); err == nil {
+		t.Error("want error")
+	}
+	p.user = ""
+	if r, err := LookupOwnReview(ctx, p, ref(1)); r != nil || err != nil {
+		t.Errorf("no username = %+v, %v", r, err)
+	}
+}
+
+func TestWithOwnReviewCopies(t *testing.T) {
+	orig := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
+	ref := orig.Results[0].Items[0].Ref
+	got := orig.WithOwnReview(ref, &forge.OwnReview{State: forge.ReviewApproved})
+	if got.Results[0].Items[0].MyReview == nil || orig.Results[0].Items[0].MyReview != nil {
+		t.Errorf("got %+v, orig %+v", got.Results[0].Items[0], orig.Results[0].Items[0])
+	}
+}
+
+func TestMergeKeepsKnownReviews(t *testing.T) {
+	approved := item("a", "o/r", 1, 0)
+	approved.MyReview = &forge.OwnReview{State: forge.ReviewApproved}
+	prev := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{approved}}}}
+	next := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{item("a", "o/r", 1, 0), item("a", "o/r", 2, 0)}}}}
+	got := Merge(prev, next).Results[0].Items
+	if got[0].MyReview == nil || got[0].MyReview.State != forge.ReviewApproved || got[1].MyReview != nil {
+		t.Errorf("items = %+v", got)
 	}
 }
 
