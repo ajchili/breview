@@ -32,6 +32,9 @@ type Options struct {
 	// LookupReview fetches the user's own review of a change; nil means
 	// unknown. Optional; without it no review status is shown.
 	LookupReview func(context.Context, forge.ChangeRef) (*forge.OwnReview, error)
+	// CheckUpdate looks for (and may install) a new breview release and
+	// returns a notice to show, or "". Optional.
+	CheckUpdate func(context.Context) string
 }
 
 // Model is the inbox view.
@@ -47,6 +50,8 @@ type Model struct {
 	refreshing bool
 	status     string
 	showHelp   bool
+	// notice is the result of the update check.
+	notice string
 
 	// Review lookups started by the latest refresh (generation gen).
 	gen     int
@@ -70,6 +75,7 @@ type openedMsg struct{ err error }
 type cacheSavedMsg struct{ err error }
 type tickMsg struct{}
 type spinMsg struct{}
+type updateMsg struct{ notice string }
 type reviewMsg struct {
 	gen    int
 	ref    forge.ChangeRef
@@ -89,7 +95,11 @@ func New(opts Options) Model {
 
 // Init starts a refresh on launch and the clock that keeps ages current.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.refreshCmd(), tick())
+	cmds := []tea.Cmd{m.refreshCmd(), tick()}
+	if check := m.opts.CheckUpdate; check != nil {
+		cmds = append(cmds, func() tea.Msg { return updateMsg{check(context.Background())} })
+	}
+	return tea.Batch(cmds...)
 }
 
 func tick() tea.Cmd {
@@ -142,6 +152,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.loading) == 0 {
 			return m, m.saveCmd()
 		}
+
+	case updateMsg:
+		m.notice = msg.notice
+		m.clamp()
 
 	case spinMsg:
 		m.spin++
@@ -317,6 +331,9 @@ func (m Model) footerLines() []string {
 		}
 		lines = append(lines, errStyle.Render("✗ "+ansi.Truncate(e, max(m.width-2, 10), "…")))
 	}
+	if m.notice != "" {
+		lines = append(lines, noticeStyle.Render("⬆ "+ansi.Truncate(m.notice, max(m.width-2, 10), "…")))
+	}
 	if m.status != "" && len(errs) == 0 {
 		lines = append(lines, style.Dim(m.status))
 	}
@@ -350,6 +367,7 @@ var (
 	pendingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
 	dismissedStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Bold(true)
 	outdatedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange
+	noticeStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	loadingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	failedStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightMagenta).Bold(true)
 )

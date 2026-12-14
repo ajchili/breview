@@ -44,6 +44,12 @@ type Deps struct {
 	ReadToken func(prompt string) (string, error)
 	// RunTUI runs the interactive inbox.
 	RunTUI func(tui.Options) error
+	// Version overrides the running version (tests). Empty uses the build's.
+	Version string
+	// UpdateAPIURL overrides the GitHub API used for updates (tests).
+	UpdateAPIURL string
+	// Executable overrides the binary that updates replace (tests).
+	Executable string
 }
 
 // DefaultDeps returns production dependencies.
@@ -80,13 +86,14 @@ func NewRootCmd(deps Deps) *cobra.Command {
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
 		RunE:          a.runTUI,
+		Version:       a.version(),
 	}
 	root.SetIn(deps.Stdin)
 	root.SetOut(deps.Stdout)
 	root.SetErr(deps.Stderr)
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "config file (default $XDG_CONFIG_HOME/breview/config.yaml)")
 
-	root.AddCommand(a.newAuthCmd(), a.newCacheCmd())
+	root.AddCommand(a.newAuthCmd(), a.newCacheCmd(), a.newUpdateCmd())
 	return root
 }
 
@@ -154,6 +161,9 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
 			SaveCache: func(s inbox.Snapshot) error { return inbox.SaveCache(cachePath, s) },
 			OpenURL:   browser.Open,
+			CheckUpdate: func(ctx context.Context) string {
+				return a.backgroundUpdate(ctx, c.UpdateMode())
+			},
 			LookupReview: func(ctx context.Context, ref forge.ChangeRef) (*forge.OwnReview, error) {
 				p, ok := byName[ref.Account]
 				if !ok {

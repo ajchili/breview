@@ -286,3 +286,15 @@ func TestReviewMarksAreColored(t *testing.T) {
 		t.Error("styles render no color")
 	}
 }
+
+func TestShowsUpdateNotice(t *testing.T) {
+	m := New(Options{
+		Fetch:       func(context.Context) data.Snapshot { return data.Snapshot{} },
+		Now:         func() time.Time { return t0 },
+		CheckUpdate: func(context.Context) string { return "Updated breview v1.3.0 → v1.4.0; restart to use it" },
+	})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20}, updateMsg{m.opts.CheckUpdate(context.Background())})
+	if out := plain(m); !strings.Contains(out, "⬆ Updated breview v1.3.0 → v1.4.0") {
+		t.Errorf("notice missing:\n%s", out)
+	}
+}

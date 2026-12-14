@@ -66,10 +66,13 @@ var DefaultCollapse = []string{
 
 // Config is the root of config.yaml.
 type Config struct {
-	Accounts []Account              `yaml:"accounts"`
-	Review   Review                 `yaml:"review,omitempty"`
-	UI       UI                     `yaml:"ui,omitempty"`
-	Repos    map[string]RepoOptions `yaml:"repos,omitempty"`
+	Accounts []Account `yaml:"accounts"`
+	Review   Review    `yaml:"review,omitempty"`
+	UI       UI        `yaml:"ui,omitempty"`
+	// Updates is "auto" (default: install new releases in the
+	// background), "notify" (only say one is out) or "off".
+	Updates string                 `yaml:"updates,omitempty"`
+	Repos   map[string]RepoOptions `yaml:"repos,omitempty"`
 }
 
 // Account is one login on one forge host.
@@ -233,7 +236,20 @@ func (c *Config) Validate() error {
 		}
 		seen[a.Name] = true
 	}
+	switch c.Updates {
+	case "", "auto", "notify", "off":
+	default:
+		return fmt.Errorf("updates %q: use auto, notify or off", c.Updates)
+	}
 	return nil
+}
+
+// UpdateMode returns the updates setting, defaulting to "auto".
+func (c *Config) UpdateMode() string {
+	if c.Updates == "" {
+		return "auto"
+	}
+	return c.Updates
 }
 
 // APIBaseURL returns the REST API base URL for the account, without a

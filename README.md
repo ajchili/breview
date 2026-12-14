@@ -26,6 +26,24 @@ breview auth remove work-gh
 
 Every token is checked against the forge before the account is saved. With `--glab`, breview asks glab for the token each session and again before an OAuth login expires (glab renews it), so nothing goes stale. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
 
+## Updates
+
+breview keeps itself up to date. Once a day, when you open the inbox, it checks GitHub for a newer release; if there is one it downloads the build for your platform, verifies it against the release's `checksums.txt` and replaces the binary. The inbox shows a notice, and the new version runs the next time you start breview.
+
+```sh
+breview update           # update now
+breview update --check   # only say whether a newer release exists
+breview --version
+```
+
+To be told about new releases without installing them, or to turn the check off, add to `~/.config/breview/config.yaml`:
+
+```yaml
+updates: notify   # auto (default), notify or off
+```
+
+Updating needs write access to the directory breview is installed in. Builds that aren't a tagged release (e.g. `go build`) never update themselves; `breview update --force` replaces one with the latest release.
+
 ## Colors
 
 breview uses full color when the terminal advertises it through `COLORTERM`, and falls back to the 256-color palette otherwise, where diff backgrounds are a much louder green and red. Some terminals support full color without saying so (macOS Terminal on macOS 26+, for example). For those, add this to your shell profile:
