@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ajchili/breview/internal/diff"
@@ -88,24 +89,9 @@ const FullFile = 1 << 30
 // and returns its diff against the merge base, which is what forges
 // show.
 func (c *Cache) Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource, opts Options) ([]diff.File, error) {
-	u, err := url.Parse(src.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("unsupported clone URL %q", src.URL)
-	}
-	g := gitRunner{bin: c.Git, dir: c.repoDir(ref), env: authEnv(u, src)}
-	if g.bin == "" {
-		g.bin = "git"
-	}
-	if err := g.ensureRepo(ctx, src.URL); err != nil {
+	g, head, base, err := c.sync(ctx, ref, src)
+	if err != nil {
 		return nil, err
-	}
-
-	head := fmt.Sprintf("refs/breview/%d/head", ref.Number)
-	base := fmt.Sprintf("refs/breview/%d/base", ref.Number)
-	if !g.hasCommit(ctx, head, src.HeadSHA) || !g.hasCommit(ctx, base, "") {
-		if err := g.fetch(ctx, ref, src, head, base); err != nil {
-			return nil, err
-		}
 	}
 	args := []string{"diff", "--no-color", "--no-ext-diff", "--find-renames"}
 	if opts.Context > 0 {
@@ -120,6 +106,79 @@ func (c *Cache) Diff(ctx context.Context, ref forge.ChangeRef, src forge.CloneSo
 		return nil, fmt.Errorf("diff %s: %w", ref, err)
 	}
 	return diff.ParseGitDiff(out)
+}
+
+// HeadRef and BaseRef name the refs a change is fetched into. Worktrees
+// share them, so `git diff <BaseRef>...HEAD` there shows the change.
+func HeadRef(ref forge.ChangeRef) string { return fmt.Sprintf("refs/breview/%d/head", ref.Number) }
+
+// BaseRef names the ref a change's target branch is fetched into (see HeadRef).
+func BaseRef(ref forge.ChangeRef) string { return fmt.Sprintf("refs/breview/%d/base", ref.Number) }
+
+// sync makes sure the clone has the change's head and base commits.
+func (c *Cache) sync(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource) (g gitRunner, head, base string, err error) {
+	u, err := url.Parse(src.URL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return g, "", "", fmt.Errorf("unsupported clone URL %q", src.URL)
+	}
+	g = gitRunner{bin: c.Git, dir: c.repoDir(ref), env: authEnv(u, src)}
+	if g.bin == "" {
+		g.bin = "git"
+	}
+	if err := g.ensureRepo(ctx, src.URL); err != nil {
+		return g, "", "", err
+	}
+	head, base = HeadRef(ref), BaseRef(ref)
+	if !g.hasCommit(ctx, head, src.HeadSHA) || !g.hasCommit(ctx, base, "") {
+		if err := g.fetch(ctx, ref, src, head, base); err != nil {
+			return g, "", "", err
+		}
+	}
+	return g, head, base, nil
+}
+
+// worktreeDir is <cache>/worktrees/<account>/<repo>/<number>, beside the
+// clones.
+func (c *Cache) worktreeDir(ref forge.ChangeRef) string {
+	parts := []string{filepath.Dir(c.Dir), "worktrees", safe(ref.Account)}
+	for _, p := range strings.Split(ref.Repo, "/") {
+		parts = append(parts, safe(p))
+	}
+	return filepath.Join(append(parts, strconv.FormatInt(ref.Number, 10))...)
+}
+
+// Worktree returns a checkout of the change's head commit (detached),
+// creating it or moving it to the latest head. Local edits in an existing
+// checkout are kept; if they conflict with the new head, it fails rather
+// than discard them.
+//
+// The clone is blobless, so the blobs of the change's files on both sides
+// are fetched now (with the token): git commands run later in the
+// checkout, without it, then work offline for the change.
+func (c *Cache) Worktree(ctx context.Context, ref forge.ChangeRef, src forge.CloneSource) (string, error) {
+	g, head, base, err := c.sync(ctx, ref, src)
+	if err != nil {
+		return "", err
+	}
+	dir := c.worktreeDir(ref)
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		wt := gitRunner{bin: g.bin, env: g.env, work: dir}
+		if _, err := wt.run(ctx, "checkout", "--quiet", "--detach", head); err != nil {
+			return "", fmt.Errorf("update the checkout in %s (it may have local changes): %w", dir, err)
+		}
+	} else {
+		_, _ = g.run(ctx, "worktree", "prune") // forget checkouts deleted by hand
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			return "", err
+		}
+		if _, err := g.run(ctx, "worktree", "add", "--quiet", "--detach", dir, head); err != nil {
+			return "", fmt.Errorf("check out %s: %w", ref, err)
+		}
+	}
+	if _, err := g.run(ctx, "diff", "--no-color", "--no-ext-diff", base+"..."+head); err != nil {
+		return "", fmt.Errorf("fetch the files of %s: %w", ref, err)
+	}
+	return dir, nil
 }
 
 // hasCommit reports whether ref exists locally and, if want is set,
@@ -175,11 +234,17 @@ func authEnv(u *url.URL, src forge.CloneSource) []string {
 
 type gitRunner struct {
 	bin, dir string
-	env      []string
+	// work runs commands in a worktree instead of against dir.
+	work string
+	env  []string
 }
 
 func (g gitRunner) run(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, g.bin, append([]string{"--git-dir", g.dir}, args...)...)
+	pre := []string{"--git-dir", g.dir}
+	if g.work != "" {
+		pre = []string{"-C", g.work}
+	}
+	cmd := exec.CommandContext(ctx, g.bin, append(pre, args...)...)
 	cmd.Env = g.env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

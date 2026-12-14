@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestLoadMissingFileIsEmpty(t *testing.T) {
@@ -206,5 +208,20 @@ func TestUIRoundTrip(t *testing.T) {
 	c, err := Load(p)
 	if err != nil || c.UI.Theme != "light" || c.UI.Syntax != "dracula" {
 		t.Errorf("c = %+v, err = %v", c.UI, err)
+	}
+}
+
+func TestAgentCommandListOrString(t *testing.T) {
+	for in, want := range map[string]string{
+		"agent:\n  command: opencode --model x\n":      "opencode|--model|x",
+		"agent:\n  command: [claude, --model, opus]\n": "claude|--model|opus",
+	} {
+		var c Config
+		if err := yaml.Unmarshal([]byte(in), &c); err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		if got := strings.Join(c.Agent.Command, "|"); got != want {
+			t.Errorf("%q → %q, want %q", in, got, want)
+		}
 	}
 }

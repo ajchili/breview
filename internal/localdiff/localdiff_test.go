@@ -215,3 +215,52 @@ func TestDiffReusesCloneAtHeadAndShowsWholeFile(t *testing.T) {
 		t.Error("a new head commit should fetch")
 	}
 }
+
+func TestWorktreeChecksOutHeadAndWorksOffline(t *testing.T) {
+	s, _ := serveRepo(t)
+	root := t.TempDir()
+	c := &Cache{Dir: filepath.Join(root, "repos")}
+	ref := forge.ChangeRef{Account: "gh", Repo: "o/r", Number: 7}
+	src := forge.CloneSource{URL: s.URL + "/o/r.git", HeadRef: "refs/pull/7/head", BaseRef: "refs/heads/main",
+		Username: "x-access-token", Token: "tok"}
+	ctx := context.Background()
+
+	dir, err := c.Worktree(ctx, ref, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "worktrees", "gh", "o", "r", "7"); dir != want {
+		t.Errorf("dir = %s, want %s", dir, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil {
+		t.Errorf("head not checked out: %v", err)
+	}
+	// Without the token (as an agent would run it), the change's diff
+	// still works: its blobs were fetched up front.
+	cmd := exec.Command("git", "-c", "credential.helper=", "diff", "--stat", BaseRef(ref)+"...HEAD")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "a.txt") {
+		t.Errorf("diff in worktree: %v\n%s", err, out)
+	}
+
+	// Reused, keeping local notes the agent may have written.
+	note := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(note, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := c.Worktree(ctx, ref, src); err != nil || again != dir {
+		t.Fatalf("again = %s, %v", again, err)
+	}
+	if _, err := os.Stat(note); err != nil {
+		t.Error("untracked file lost on reuse")
+	}
+
+	// Deleted by hand: recreated.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Worktree(ctx, ref, src); err != nil {
+		t.Fatalf("recreate: %v", err)
+	}
+}

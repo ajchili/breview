@@ -16,6 +16,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ajchili/breview/internal/agent"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/tui/style"
 )
@@ -181,6 +182,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			open, u := m.opts.OpenURL, m.opts.Summary.URL
 			return m, func() tea.Msg { return openedMsg{open(u)} }
 		}
+	case "a", "A":
+		req := agent.Request{Summary: m.opts.Summary, Change: m.change, Resume: msg.String() == "A"}
+		return m, func() tea.Msg { return req }
 	case "c":
 		m.allChecks = !m.allChecks
 		m.rebuild()
@@ -446,7 +450,7 @@ func (m Model) View() string {
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "d/enter files changed · c all checks · q back · j/k scroll · o open in browser · r reload"
+	footer := "d/enter files changed · a ask agent · A resume · c all checks · q back · j/k scroll · o open in browser · r reload"
 	if len(m.lines) > rows {
 		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
 	}

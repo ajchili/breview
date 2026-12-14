@@ -124,6 +124,26 @@ func (m Model) newSideText(rows []row) []string {
 	return out
 }
 
+// agentFocus describes the selection, line or file under the cursor for
+// the agent.
+func (m Model) agentFocus() string {
+	if rows, err := m.selectedRows(); err == nil {
+		pos := m.rangePosition(rows)
+		side := "new version"
+		if pos.Side == forge.SideOld {
+			side = "old version (before the change)"
+		}
+		if pos.IsRange() {
+			return fmt.Sprintf("%s, lines %d–%d of the %s", pos.Path, pos.StartLine, pos.Line, side)
+		}
+		return fmt.Sprintf("%s, line %d of the %s", pos.Path, pos.Line, side)
+	}
+	if f := m.currentFile(); f >= 0 && f < len(m.files) {
+		return m.files[f].Path()
+	}
+	return ""
+}
+
 func describe(pos *forge.Position) string {
 	if pos.IsRange() {
 		return fmt.Sprintf("%s:%d–%d (%s)", pos.Path, pos.StartLine, pos.Line, pos.Side)

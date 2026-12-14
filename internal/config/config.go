@@ -71,8 +71,10 @@ type Config struct {
 	UI       UI        `yaml:"ui,omitempty"`
 	// Updates is "auto" (default: install new releases in the
 	// background), "notify" (only say one is out) or "off".
-	Updates string                 `yaml:"updates,omitempty"`
-	Repos   map[string]RepoOptions `yaml:"repos,omitempty"`
+	Updates string `yaml:"updates,omitempty"`
+	// Agent is the coding agent the review views can ask about a change.
+	Agent Agent                  `yaml:"agent,omitempty"`
+	Repos map[string]RepoOptions `yaml:"repos,omitempty"`
 }
 
 // Account is one login on one forge host.
@@ -109,6 +111,31 @@ type UI struct {
 	// Syntax names a Chroma style for code highlighting (e.g. "dracula",
 	// "monokai"); empty uses GitHub's light or dark style.
 	Syntax string `yaml:"syntax,omitempty"`
+}
+
+// Agent configures the coding agent CLI.
+type Agent struct {
+	// Command is the program and its arguments, e.g. [claude] or
+	// [opencode, --model, anthropic/claude-sonnet-4-5]. A plain string is
+	// split on spaces. Empty picks claude, then opencode, from PATH.
+	Command Args `yaml:"command,omitempty"`
+}
+
+// Args is a command line, written in YAML as a list or a string.
+type Args []string
+
+// UnmarshalYAML accepts a list or a space-separated string.
+func (a *Args) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*a = strings.Fields(n.Value)
+		return nil
+	}
+	var list []string
+	if err := n.Decode(&list); err != nil {
+		return err
+	}
+	*a = list
+	return nil
 }
 
 // Themes.

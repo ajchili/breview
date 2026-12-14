@@ -3,9 +3,13 @@
 package tui
 
 import (
+	"context"
+	"os/exec"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/ajchili/breview/internal/agent"
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/state"
@@ -33,6 +37,16 @@ type Options struct {
 	Theme string
 	// Syntax names a Chroma style for code; empty means GitHub's.
 	Syntax string
+	// Agent is the configured coding agent (empty: claude or opencode
+	// from PATH).
+	Agent config.Agent
+	// Worktree checks a change out for the agent. Optional; nil disables
+	// asking an agent.
+	Worktree func(context.Context, forge.ChangeRef, forge.CloneSource) (string, error)
+	// LookPath and ExecProcess are for tests; nil uses exec.LookPath and
+	// tea.ExecProcess.
+	LookPath    func(string) (string, error)
+	ExecProcess func(*exec.Cmd, tea.ExecCallback) tea.Cmd
 }
 
 // Model is the root model.
@@ -50,6 +64,13 @@ type Model struct {
 	wrap bool
 	// profile is the terminal's color support, reported at startup.
 	profile colorprofile.Profile
+
+	// ask is the open "ask an agent" prompt; banner a one-line message
+	// over the bottom of the view (busy: checking a change out).
+	ask       *asking
+	banner    string
+	bannerErr bool
+	busy      bool
 }
 
 // New creates the app.
@@ -77,6 +98,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if m.ask != nil {
+			return m.updateAsk(msg)
+		}
+		if !m.busy {
+			m.banner = "" // a key dismisses the message
 		}
 		switch {
 		case m.diff != nil:
@@ -116,6 +143,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 		m.detail = &d
 		return m, d.Init()
+
+	case agent.Request:
+		if m.busy {
+			return m, nil
+		}
+		cmd := m.startAsk(msg)
+		return m, cmd
+	case agentReadyMsg:
+		cmd := m.runAgent(msg)
+		return m, cmd
+	case agentDoneMsg:
+		m.agentDone(msg)
+		return m, nil
 
 	case detail.BackMsg:
 		m.detail = nil
@@ -192,6 +232,7 @@ func (m Model) View() tea.View {
 	default:
 		v = m.inbox.View()
 	}
+	v.Content = m.overlayBottom(v.Content)
 	v.AltScreen = true
 	return v
 }

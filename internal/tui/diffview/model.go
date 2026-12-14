@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ajchili/breview/internal/agent"
 	"github.com/ajchili/breview/internal/config"
 	"github.com/ajchili/breview/internal/diff"
 	"github.com/ajchili/breview/internal/forge"
@@ -717,6 +718,9 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		m.deleteDraft()
 	case "S":
 		return m, m.openSubmit()
+	case "a", "A":
+		req := agent.Request{Summary: m.opts.Summary, Change: m.opts.Change, Focus: m.agentFocus(), Resume: k == "A"}
+		return m, func() tea.Msg { return req }
 	case "x":
 		return m, m.toggleResolved()
 	case "E":

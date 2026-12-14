@@ -26,6 +26,21 @@ breview auth remove work-gh
 
 Every token is checked against the forge before the account is saved. With `--glab`, breview asks glab for the token each session and again before an OAuth login expires (glab renews it), so nothing goes stale. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
 
+## Asking an agent
+
+Press `a` on a pull/merge request (in its details or its diff) to ask a coding agent about it. Type a question, or just press enter for a summary of the change. breview checks the change out with git and opens the agent in your terminal with the context already loaded: the title, description, branches, how to see the diff, and the line or selection your cursor is on in the diff view. When you quit the agent you're back where you were. `A` picks up the last conversation about that change again.
+
+The checkout is a git worktree under `~/.cache/breview/worktrees` that's reused and moved to the latest commit each time, so the agent can read the whole codebase and run commands. It's told not to edit files, commit or push unless you ask. This needs `git` on your PATH.
+
+breview uses [Claude Code](https://claude.com/claude-code) (`claude`) if it's installed, otherwise [OpenCode](https://opencode.ai) (`opencode`). To pick one, or add flags:
+
+```yaml
+agent:
+  command: opencode --model anthropic/claude-sonnet-4-5
+```
+
+Any other agent CLI works too: the prompt is added as its last argument, or wherever an argument contains `{prompt}`, e.g. `command: [aider, "--message={prompt}"]`. (`A` only works with Claude Code and OpenCode.)
+
 ## Updates
 
 breview keeps itself up to date. Once a day, when you open the inbox, it checks GitHub for a newer release; if there is one it downloads the build for your platform, verifies it against the release's `checksums.txt` and replaces the binary. The inbox shows a notice, and the new version runs the next time you start breview.

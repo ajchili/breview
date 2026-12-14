@@ -8,7 +8,7 @@ import (
 
 // `?` shows every key; the footer keeps to the common ones.
 
-const shortHelp = "q back · j/k move · ]f/[f file · c comment · r reply · S submit · m viewed · / search · ? help"
+const shortHelp = "q back · j/k move · ]f/[f file · c comment · r reply · S submit · m viewed · a ask agent · / search · ? help"
 
 var helpSections = []struct {
 	title string
@@ -50,6 +50,8 @@ var helpSections = []struct {
 		{"esc", "cancel"},
 	}},
 	{"Other", [][2]string{
+		{"a", "ask an agent (claude / opencode) about the change and this line"},
+		{"A", "continue the last agent conversation on this change"},
 		{"o", "open in browser"},
 		{"q / esc", "back"},
 	}},

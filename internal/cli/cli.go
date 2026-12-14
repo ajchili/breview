@@ -156,6 +156,7 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 		Drafts:           drafts,
 		Theme:            c.UI.Theme,
 		Syntax:           c.UI.Syntax,
+		Agent:            c.Agent,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
@@ -178,6 +179,7 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	if _, err := exec.LookPath("git"); err == nil {
 		if cache, err := localdiff.NewCache(); err == nil {
 			opts.Local = cache
+			opts.Worktree = cache.Worktree // asking an agent works in a checkout
 		}
 	}
 	return a.deps.RunTUI(opts)
