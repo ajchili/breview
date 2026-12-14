@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -16,17 +18,23 @@ import (
 	"github.com/ajchili/breview/internal/agent"
 	"github.com/ajchili/breview/internal/forge"
 	"github.com/ajchili/breview/internal/localdiff"
+	"github.com/ajchili/breview/internal/state"
 )
 
-// Asking an agent: a view sends agent.Request; the app asks for the
-// question on the bottom line, checks the change out with git, then hands
-// the terminal to the agent until it exits.
+// Asking an agent. A view sends agent.Request; the app asks for the
+// question on the bottom line, then either
+//   - inline (a): runs the agent headless in the background, in a checkout
+//     of the change, and stores its reply in Options.Answers, where the
+//     views show it next to the code; or
+//   - interactive (A): hands the terminal to the agent until it exits,
+//     continuing the inline conversation if there is one.
 
 // asking is the open question prompt.
 type asking struct {
-	req   agent.Request
-	agent agent.Agent
-	input textinput.Model
+	req    agent.Request
+	agent  agent.Agent
+	inline bool
+	input  textinput.Model
 }
 
 type agentReadyMsg struct {
@@ -38,6 +46,20 @@ type agentDoneMsg struct {
 	name string
 	err  error
 }
+
+type answerDoneMsg struct {
+	ref  forge.ChangeRef
+	id   string
+	text string
+	head string
+	err  error
+}
+
+// answerTimeout bounds one inline answer.
+const answerTimeout = 10 * time.Minute
+
+// maxAnswer caps the stored reply.
+const maxAnswer = 256 << 10
 
 var (
 	bannerStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
@@ -54,18 +76,26 @@ func (m *Model) startAsk(req agent.Request) tea.Cmd {
 		m.setBanner(err.Error(), true)
 		return nil
 	}
-	if req.Resume {
-		if !ag.CanResume() {
-			m.setBanner("breview can't resume "+ag.Name+" conversations; press a to ask", true)
-			return nil
-		}
-		return m.prepareAgent(req, ag, "")
+	ref := req.Summary.Ref
+	if req.Interactive {
+		// Continue the inline conversation when there is one.
+		cont := ag.CanResume() && m.hasConversation(ref, ag.Name)
+		return m.prepareAgent(req, ag, "", cont)
+	}
+	inline := ag.CanAnswerInline() && m.opts.Answers != nil
+	if inline && m.answering(ref) {
+		m.setBanner(ag.Name+" is still answering your last question on "+ref.String(), true)
+		return nil
 	}
 	in := textinput.New()
-	in.Prompt = "Ask " + ag.Name + " about " + req.Summary.Ref.String() + ": "
-	in.Placeholder = "your question (enter alone: summarize the change)"
+	about := ref.String()
+	if req.Focus != "" {
+		about = req.Focus
+	}
+	in.Prompt = "Ask " + ag.Name + " about " + about + ": "
+	in.Placeholder = "your question (enter alone: explain it)"
 	in.SetWidth(max(20, m.width-ansi.StringWidth(in.Prompt)-1))
-	m.ask = &asking{req: req, agent: ag, input: in}
+	m.ask = &asking{req: req, agent: ag, inline: inline, input: in}
 	return m.ask.input.Focus()
 }
 
@@ -77,52 +107,212 @@ func (m Model) updateAsk(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "enter":
 		a := m.ask
 		m.ask = nil
-		return m, m.prepareAgent(a.req, a.agent, a.input.Value())
+		if a.inline {
+			return m, m.askInline(a.req, a.agent, a.input.Value())
+		}
+		return m, m.prepareAgent(a.req, a.agent, a.input.Value(), false)
 	}
 	var cmd tea.Cmd
 	m.ask.input, cmd = m.ask.input.Update(msg)
 	return m, cmd
 }
 
-// prepareAgent checks out the change and builds the agent's command.
-func (m *Model) prepareAgent(req agent.Request, ag agent.Agent, question string) tea.Cmd {
+// hasConversation reports whether the agent has answered about ref before
+// (so its session can be continued).
+func (m Model) hasConversation(ref forge.ChangeRef, name string) bool {
+	if m.opts.Answers == nil {
+		return false
+	}
+	for _, a := range m.opts.Answers.Load(ref) {
+		if a.Agent == name && !a.Pending && a.Error == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) answering(ref forge.ChangeRef) bool {
+	for _, a := range m.opts.Answers.Load(ref) {
+		if a.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// checkout resolves the change and checks it out for the agent.
+type checkout struct {
+	change *forge.Change
+	dir    string
+}
+
+func (m Model) checkoutFn(req agent.Request) (func(context.Context) (checkout, error), error) {
 	p, ok := m.opts.Providers[req.Summary.Ref.Account]
 	if !ok {
-		m.setBanner("No provider for account "+req.Summary.Ref.Account, true)
-		return nil
+		return nil, fmt.Errorf("no provider for account %s", req.Summary.Ref.Account)
 	}
 	cl, ok := p.(forge.Cloner)
 	if !ok {
-		m.setBanner("Can't check out changes from this forge", true)
-		return nil
+		return nil, errors.New("can't check out changes from this forge")
 	}
-	m.setBanner("Checking out "+req.Summary.Ref.String()+" for "+ag.Name+"…", false)
-	m.busy = true
 	worktree := m.opts.Worktree
-	return func() tea.Msg {
-		ctx := context.Background()
+	return func(ctx context.Context) (checkout, error) {
 		ref := req.Summary.Ref
 		change := req.Change
 		if change == nil {
 			c, err := p.GetChange(ctx, ref)
 			if err != nil {
-				return agentReadyMsg{err: err}
+				return checkout{}, err
 			}
 			change = c
 		}
 		src, err := cl.CloneSource(ctx, ref)
 		if err != nil {
-			return agentReadyMsg{err: err}
+			return checkout{}, err
 		}
 		if src.HeadSHA == "" {
 			src.HeadSHA = change.HeadSHA
 		}
 		dir, err := worktree(ctx, ref, src)
+		return checkout{change, dir}, err
+	}, nil
+}
+
+// askInline records the question as a pending answer and starts the agent
+// in the background.
+func (m *Model) askInline(req agent.Request, ag agent.Agent, question string) tea.Cmd {
+	co, err := m.checkoutFn(req)
+	if err != nil {
+		m.setBanner(err.Error(), true)
+		return nil
+	}
+	ref := req.Summary.Ref
+	prev := m.opts.Answers.Load(ref)
+	cont, lastHead := false, ""
+	for _, a := range prev {
+		if a.Agent == ag.Name && !a.Pending && a.Error == "" {
+			cont, lastHead = ag.CanResume(), a.HeadSHA
+		}
+	}
+	ans := state.Answer{
+		ID: state.NewID(), Position: req.Position, Focus: req.Focus, Question: strings.TrimSpace(question),
+		Agent: ag.Name, Pending: true, AskedAt: m.now(),
+	}
+	if err := m.opts.Answers.Update(ref, func(as []state.Answer) []state.Answer { return append(as, ans) }); err != nil {
+		m.setBanner("Couldn't save the question: "+err.Error(), true)
+		return nil
+	}
+	m.setBanner(ag.Name+" is looking into it; the answer will appear inline (keep reviewing)", false)
+
+	run := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), answerTimeout)
+		defer cancel()
+		done := func(text, head string, err error) tea.Msg {
+			return answerDoneMsg{ref: ref, id: ans.ID, text: text, head: head, err: err}
+		}
+		c, err := co(ctx)
+		if err != nil {
+			return done("", "", err)
+		}
+		var prompt string
+		if cont {
+			prompt = agent.FollowUpPrompt(req.Focus, question, lastHead != "" && lastHead != c.change.HeadSHA)
+		} else {
+			prompt = agent.InlinePrompt(c.change, localdiff.BaseRef(ref), req.Focus, question)
+		}
+		cmd, err := ag.Headless(c.dir, prompt, cont)
+		if err != nil {
+			return done("", c.change.HeadSHA, err)
+		}
+		text, err := m.runHeadless(ctx, cmd)
+		return done(text, c.change.HeadSHA, err)
+	}
+	changed := agent.AnswersChanged{Ref: ref}
+	return tea.Batch(func() tea.Msg { return changed }, run)
+}
+
+// runHeadless runs cmd with ctx and returns its output.
+func (m Model) runHeadless(ctx context.Context, cmd *exec.Cmd) (string, error) {
+	if m.opts.RunHeadless != nil {
+		return m.opts.RunHeadless(ctx, cmd)
+	}
+	c := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...) //nolint:gosec // the user's configured agent
+	c.Dir = cmd.Dir
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("no answer after %s", answerTimeout)
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			lines := strings.Split(msg, "\n")
+			return "", errors.New(lines[len(lines)-1])
+		}
+		return "", err
+	}
+	out := strings.TrimSpace(stdout.String())
+	if len(out) > maxAnswer {
+		out = out[:maxAnswer] + "\n[…answer truncated]"
+	}
+	if out == "" {
+		return "", errors.New("the agent printed no answer")
+	}
+	return out, nil
+}
+
+func (m *Model) answerDone(msg answerDoneMsg) tea.Cmd {
+	name := "The agent"
+	err := m.opts.Answers.Update(msg.ref, func(as []state.Answer) []state.Answer {
+		for i := range as {
+			if as[i].ID != msg.id {
+				continue
+			}
+			name = as[i].Agent
+			as[i].Pending, as[i].HeadSHA, as[i].AnsweredAt = false, msg.head, m.now()
+			if msg.err != nil {
+				as[i].Error = msg.err.Error()
+			} else {
+				as[i].Text = msg.text
+			}
+		}
+		return as
+	})
+	switch {
+	case err != nil:
+		m.setBanner("Couldn't save the answer: "+err.Error(), true)
+	case msg.err != nil:
+		m.setBanner(name+" couldn't answer about "+msg.ref.String()+": "+msg.err.Error(), true)
+	default:
+		m.setBanner(name+" answered your question about "+msg.ref.String(), false)
+	}
+	changed := agent.AnswersChanged{Ref: msg.ref}
+	return func() tea.Msg { return changed }
+}
+
+func (m Model) now() time.Time {
+	if m.opts.Inbox.Now != nil {
+		return m.opts.Inbox.Now()
+	}
+	return time.Now()
+}
+
+// prepareAgent checks out the change and builds the interactive agent's
+// command: a new conversation about question, or (cont) the last one.
+func (m *Model) prepareAgent(req agent.Request, ag agent.Agent, question string, cont bool) tea.Cmd {
+	co, err := m.checkoutFn(req)
+	if err != nil {
+		m.setBanner(err.Error(), true)
+		return nil
+	}
+	m.setBanner("Checking out "+req.Summary.Ref.String()+" for "+ag.Name+"…", false)
+	m.busy = true
+	return func() tea.Msg {
+		c, err := co(context.Background())
 		if err != nil {
 			return agentReadyMsg{err: err}
 		}
-		prompt := agent.Prompt(change, localdiff.BaseRef(ref), req.Focus, question)
-		cmd, err := ag.Command(dir, prompt, req.Resume)
+		prompt := agent.Prompt(c.change, localdiff.BaseRef(req.Summary.Ref), req.Focus, question)
+		cmd, err := ag.Command(c.dir, prompt, cont)
 		return agentReadyMsg{cmd: cmd, err: err}
 	}
 }

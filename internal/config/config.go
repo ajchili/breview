@@ -119,6 +119,11 @@ type Agent struct {
 	// [opencode, --model, anthropic/claude-sonnet-4-5]. A plain string is
 	// split on spaces. Empty picks claude, then opencode, from PATH.
 	Command Args `yaml:"command,omitempty"`
+	// Ask is the non-interactive command for inline answers, for agents
+	// other than claude and opencode (which breview already knows how to
+	// run headless). "{prompt}" is replaced with the prompt, or it is
+	// appended; the answer is read from stdout.
+	Ask Args `yaml:"ask,omitempty"`
 }
 
 // Args is a command line, written in YAML as a list or a string.

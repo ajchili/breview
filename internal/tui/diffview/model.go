@@ -62,6 +62,8 @@ type Options struct {
 	// Drafts stores pending review comments. Optional; nil disables
 	// commenting.
 	Drafts *state.Drafts
+	// Answers stores the agent's inline answers. Optional.
+	Answers *state.Answers
 }
 
 type rowKind int
@@ -73,8 +75,9 @@ const (
 	rowPair // side-by-side: li on the left (old), li2 on the right (new); -1 = blank
 	rowNote
 	rowThread
-	rowDraft // one display line of a pending draft comment
-	rowBlank // spacing around an expanded file; the cursor skips it
+	rowDraft  // one display line of a pending draft comment
+	rowAnswer // one display line of an agent's inline answer
+	rowBlank  // spacing around an expanded file; the cursor skips it
 )
 
 type row struct {
@@ -87,6 +90,7 @@ type row struct {
 	text   string // hunk header, note, or one display line of a thread
 	thread int    // index into Model.threads for rowThread
 	draft  int    // index into Model.review.Drafts for rowDraft
+	answer int    // index into Model.answers for rowAnswer
 	seg    int    // rowLine/rowPair: wrapped continuation row (0 = the line's first row)
 }
 
@@ -104,10 +108,11 @@ type Model struct {
 
 	remoteViewed map[string]bool // the forge's viewed state, once loaded
 
-	review    state.Pending // local draft review
-	draftsErr error         // drafts couldn't be read: commenting disabled
-	composer  *composer     // open comment editor, if any
-	submit    *submitDialog // open submit dialog, if any
+	review    state.Pending  // local draft review
+	answers   []state.Answer // the agent's inline answers
+	draftsErr error          // drafts couldn't be read: commenting disabled
+	composer  *composer      // open comment editor, if any
+	submit    *submitDialog  // open submit dialog, if any
 
 	help         bool // showing all keys (?)
 	visual       bool // selecting a line range (v)
@@ -174,6 +179,7 @@ func New(opts Options) Model {
 		loading:  true,
 	}
 	m.loadDrafts()
+	m.loadAnswers()
 	return m
 }
 
@@ -216,6 +222,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case agent.AnswersChanged:
+		if msg.Ref == m.opts.Summary.Ref {
+			m.loadAnswers()
+			m.rebuildKeepingCursor()
+		}
+		return m, nil
+
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		if m.composer != nil {
@@ -391,6 +404,12 @@ func (m *Model) rebuild() {
 			m.appendDraft(fi, di)
 		}
 	}
+	if top := m.topAnswers(); len(top) > 0 && len(m.order) > 0 {
+		fi := m.order[0]
+		for _, ai := range top {
+			m.appendAnswer(fi, ai)
+		}
+	}
 	prevOpen := false
 	for _, fi := range m.order {
 		f := m.files[fi]
@@ -428,6 +447,10 @@ func (m *Model) rebuild() {
 		draftsAt, unplacedDrafts := m.draftAnchors(fi)
 		for _, di := range unplacedDrafts {
 			m.appendDraft(fi, di)
+		}
+		answersAt, unplacedAnswers := m.answerAnchors(fi)
+		for _, ai := range unplacedAnswers {
+			m.appendAnswer(fi, ai)
 		}
 		note := func(s string) { m.rows = append(m.rows, row{kind: rowNote, file: fi, text: s}) }
 		switch {
@@ -469,6 +492,21 @@ func (m *Model) rebuild() {
 							if !doneDraft[di] {
 								doneDraft[di] = true
 								m.appendDraft(fi, di)
+							}
+						}
+					}
+				}
+				// Then the agent's answers about these lines.
+				doneAnswer := map[int]bool{}
+				for _, li := range lis {
+					if li < 0 {
+						continue
+					}
+					for _, a := range lineAnchors(h.Lines[li]) {
+						for _, ai := range answersAt[a] {
+							if !doneAnswer[ai] {
+								doneAnswer[ai] = true
+								m.appendAnswer(fi, ai)
 							}
 						}
 					}
@@ -715,11 +753,14 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 	case "e":
 		return m, m.editDraft()
 	case "D":
+		if m.cursor < len(m.rows) && m.rows[m.cursor].kind == rowAnswer {
+			return m, m.dismissAnswer()
+		}
 		m.deleteDraft()
 	case "S":
 		return m, m.openSubmit()
 	case "a", "A":
-		req := agent.Request{Summary: m.opts.Summary, Change: m.opts.Change, Focus: m.agentFocus(), Resume: k == "A"}
+		req := m.agentRequest(k == "A")
 		return m, func() tea.Msg { return req }
 	case "x":
 		return m, m.toggleResolved()
@@ -1180,6 +1221,8 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		return m.renderPair(r, w, selected)
 	case rowDraft:
 		return m.renderDraftRow(r, w, selected)
+	case rowAnswer:
+		return m.renderAnswerRow(r, w, selected)
 	case rowBlank:
 		return ""
 	case rowThread:

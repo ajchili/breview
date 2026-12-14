@@ -90,3 +90,50 @@ func TestPrompt(t *testing.T) {
 		t.Errorf("question prompt:\n%s", q)
 	}
 }
+
+func TestHeadless(t *testing.T) {
+	for _, tc := range []struct {
+		a    Agent
+		cont bool
+		want string
+	}{
+		{Agent{Name: "claude", Args: []string{"claude", "--model", "opus"}}, false, "claude --model opus -p PROMPT " + claudeTools},
+		{Agent{Name: "claude", Args: []string{"claude"}}, true, "claude -p PROMPT --continue " + claudeTools},
+		{Agent{Name: "opencode", Args: []string{"opencode", "-m", "x/y"}}, false, "opencode run -m x/y PROMPT"},
+		{Agent{Name: "opencode", Args: []string{"opencode"}}, true, "opencode run --continue PROMPT"},
+		{Agent{Name: "aider", Args: []string{"aider"}, Ask: []string{"aider", "--message={prompt}", "--yes"}}, true, "aider --message=PROMPT --yes"},
+	} {
+		cmd, err := tc.a.Headless("/wt", "PROMPT", tc.cont)
+		if err != nil {
+			t.Errorf("%v: %v", tc.a.Args, err)
+			continue
+		}
+		if got := strings.Join(cmd.Args, " "); got != tc.want || cmd.Dir != "/wt" {
+			t.Errorf("%v cont=%v: %q, want %q", tc.a.Args, tc.cont, got, tc.want)
+		}
+	}
+	plain := Agent{Name: "aider", Args: []string{"aider"}}
+	if plain.CanAnswerInline() {
+		t.Error("unknown agent without agent.ask can't answer inline")
+	}
+	if _, err := plain.Headless("/wt", "p", false); err == nil {
+		t.Error("want error")
+	}
+}
+
+func TestInlinePrompts(t *testing.T) {
+	c := &forge.Change{ChangeSummary: forge.ChangeSummary{Ref: forge.ChangeRef{Repo: "o/r", Number: 1}, Title: "T"}}
+	p := InlinePrompt(c, "base", "a.go, line 3", "")
+	if !strings.Contains(p, "My question: What does this change do") || !strings.Contains(p, "shown inline") {
+		t.Errorf("inline prompt:\n%s", p)
+	}
+	f := FollowUpPrompt("b.go, line 9", "why?", true)
+	for _, want := range []string{"Another question", "moved to a newer commit", "looking at b.go, line 9", "My question: why?", "shown inline"} {
+		if !strings.Contains(f, want) {
+			t.Errorf("follow-up missing %q:\n%s", want, f)
+		}
+	}
+	if strings.Contains(FollowUpPrompt("", "q", false), "moved") {
+		t.Error("unmoved follow-up mentions a move")
+	}
+}

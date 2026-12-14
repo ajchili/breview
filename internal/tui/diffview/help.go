@@ -50,8 +50,9 @@ var helpSections = []struct {
 		{"esc", "cancel"},
 	}},
 	{"Other", [][2]string{
-		{"a", "ask an agent (claude / opencode) about the change and this line"},
-		{"A", "continue the last agent conversation on this change"},
+		{"a", "ask the agent about the line or selection; it answers inline"},
+		{"A", "open the agent in the terminal (continues the conversation)"},
+		{"D", "dismiss the agent answer under the cursor"},
 		{"o", "open in browser"},
 		{"q / esc", "back"},
 	}},

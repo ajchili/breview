@@ -28,18 +28,26 @@ Every token is checked against the forge before the account is saved. With `--gl
 
 ## Asking an agent
 
-Press `a` on a pull/merge request (in its details or its diff) to ask a coding agent about it. Type a question, or just press enter for a summary of the change. breview checks the change out with git and opens the agent in your terminal with the context already loaded: the title, description, branches, how to see the diff, and the line or selection your cursor is on in the diff view. When you quit the agent you're back where you were. `A` picks up the last conversation about that change again.
+Put a cursor on a line in the diff (or select a few with `v`), press `a` and type a question: why is this here, what calls it, is this safe? A coding agent answers in the background, in a checkout of the change, and its answer appears right under that line, so you keep reviewing instead of waiting or switching windows. Press enter without a question to have it explain the line. Follow-up questions continue the same conversation. `a` in a pull/merge request's details asks about the whole change, and the details list every answer under "Agent answers". `D` on an answer in the diff dismisses it.
 
-The checkout is a git worktree under `~/.cache/breview/worktrees` that's reused and moved to the latest commit each time, so the agent can read the whole codebase and run commands. It's told not to edit files, commit or push unless you ask. This needs `git` on your PATH.
+`A` opens the agent itself in your terminal, continuing that conversation, for when you want to dig in; quit it to come back to the review.
 
-breview uses [Claude Code](https://claude.com/claude-code) (`claude`) if it's installed, otherwise [OpenCode](https://opencode.ai) (`opencode`). To pick one, or add flags:
+breview uses [Claude Code](https://claude.com/claude-code) (`claude`) if it's installed, otherwise [OpenCode](https://opencode.ai) (`opencode`). When answering inline, Claude Code may only read files and run `git diff`, `git log`, `git show` and `git blame`; both agents are told not to change anything. To pick an agent, or add flags:
 
 ```yaml
 agent:
   command: opencode --model anthropic/claude-sonnet-4-5
 ```
 
-Any other agent CLI works too: the prompt is added as its last argument, or wherever an argument contains `{prompt}`, e.g. `command: [aider, "--message={prompt}"]`. (`A` only works with Claude Code and OpenCode.)
+Other agent CLIs work in the terminal (`A`) as they are: the prompt is added as the last argument, or wherever an argument contains `{prompt}`. For inline answers, also give the command that answers once and prints to stdout:
+
+```yaml
+agent:
+  command: aider
+  ask: [aider, --yes, "--message={prompt}"]
+```
+
+The checkout is a git worktree under `~/.cache/breview/worktrees`, reused and moved to the latest commit each time, so this needs `git` on your PATH. Answers are kept per change under `~/.local/share/breview/answers`.
 
 ## Updates
 

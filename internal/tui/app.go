@@ -43,10 +43,14 @@ type Options struct {
 	// Worktree checks a change out for the agent. Optional; nil disables
 	// asking an agent.
 	Worktree func(context.Context, forge.ChangeRef, forge.CloneSource) (string, error)
-	// LookPath and ExecProcess are for tests; nil uses exec.LookPath and
-	// tea.ExecProcess.
+	// Answers stores the agent's inline answers. Optional; nil makes `a`
+	// open the agent in the terminal instead.
+	Answers *state.Answers
+	// LookPath, ExecProcess and RunHeadless are for tests; nil uses
+	// exec.LookPath, tea.ExecProcess and running the command.
 	LookPath    func(string) (string, error)
 	ExecProcess func(*exec.Cmd, tea.ExecCallback) tea.Cmd
+	RunHeadless func(context.Context, *exec.Cmd) (string, error)
 }
 
 // Model is the root model.
@@ -140,6 +144,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Width:    m.width,
 			Height:   m.height,
 			Dark:     m.dark,
+			Answers:  m.opts.Answers,
 		})
 		m.detail = &d
 		return m, d.Init()
@@ -156,6 +161,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentDoneMsg:
 		m.agentDone(msg)
 		return m, nil
+	case answerDoneMsg:
+		cmd := m.answerDone(msg)
+		return m, cmd
 
 	case detail.BackMsg:
 		m.detail = nil
@@ -187,6 +195,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Viewed:   m.opts.Viewed,
 			Local:    m.opts.Local,
 			Drafts:   m.opts.Drafts,
+			Answers:  m.opts.Answers,
 		})
 		m.diff = &d
 		return m, d.Init()

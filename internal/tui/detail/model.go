@@ -18,6 +18,7 @@ import (
 
 	"github.com/ajchili/breview/internal/agent"
 	"github.com/ajchili/breview/internal/forge"
+	"github.com/ajchili/breview/internal/state"
 	"github.com/ajchili/breview/internal/tui/style"
 )
 
@@ -40,6 +41,8 @@ type Options struct {
 	Width    int
 	Height   int
 	Dark     bool
+	// Answers stores the agent's inline answers. Optional.
+	Answers *state.Answers
 }
 
 // Model is the detail view.
@@ -66,6 +69,7 @@ type Model struct {
 	threads      []forge.Thread
 	threadsErr   error
 	threadsBusy  bool
+	answers      []state.Answer
 
 	width, height int
 	dark          bool
@@ -111,6 +115,9 @@ func New(opts Options) Model {
 	}
 	m := Model{opts: opts, seq: nextSeq.Add(1), width: max(opts.Width, 20), height: max(opts.Height, 5), dark: opts.Dark}
 	m.loading = true
+	if opts.Answers != nil {
+		m.answers = opts.Answers.Load(opts.Summary.Ref)
+	}
 	m.rebuild()
 	return m
 }
@@ -206,6 +213,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.checks, m.checksErr = msg.checks, msg.err
 		m.rebuild()
 
+	case agent.AnswersChanged:
+		if msg.Ref == m.opts.Summary.Ref && m.opts.Answers != nil {
+			m.answers = m.opts.Answers.Load(msg.Ref)
+			m.rebuild()
+		}
+
 	case openedMsg:
 		if msg.err != nil {
 			m.status = msg.err.Error()
@@ -246,7 +259,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, func() tea.Msg { return openedMsg{open(u)} }
 		}
 	case "a", "A":
-		req := agent.Request{Summary: m.opts.Summary, Change: m.change, Resume: msg.String() == "A"}
+		req := agent.Request{Summary: m.opts.Summary, Change: m.change, Interactive: msg.String() == "A"}
 		return m, func() tea.Msg { return req }
 	case "m":
 		m.offset = 0
@@ -280,6 +293,7 @@ var (
 	outdatedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange, as in the inbox
 	purpleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
 	badgeStyle    = lipgloss.NewStyle().Padding(0, 1).Bold(true)
+	answerStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan)
 )
 
 // rebuild regenerates the scrollable content after data or size changes.
@@ -496,7 +510,7 @@ func (m Model) descriptionLines(body string) []string {
 // commentLines renders the conversation and an overview of the inline
 // threads.
 func (m Model) commentLines() []string {
-	var out []string
+	out := m.answerLines()
 	if !m.commentsOff {
 		title := "Conversation"
 		if len(m.comments) > 0 {
@@ -549,6 +563,43 @@ func (m Model) commentLines() []string {
 		out = append(out, m.threadLine(t))
 	}
 	return append(out, style.Dim("  d opens the diff, where you can read them in place, reply (r) and resolve (x)"))
+}
+
+// answerLines renders the agent's inline answers, newest last.
+func (m Model) answerLines() []string {
+	if len(m.answers) == 0 {
+		return nil
+	}
+	out := []string{"", sectionStyle.Render(fmt.Sprintf("Agent answers (%d)", len(m.answers)))}
+	for i, a := range m.answers {
+		if i > 0 {
+			out = append(out, "")
+		}
+		h := "  " + answerStyle.Bold(true).Render("🤖 "+a.Agent)
+		if !a.AskedAt.IsZero() {
+			h += style.Dim(" · " + ago(m.opts.Now(), a.AskedAt))
+		}
+		if a.Focus != "" {
+			h += style.Dim(" · " + a.Focus)
+		}
+		if m.change != nil && a.HeadSHA != "" && a.HeadSHA != m.change.HeadSHA {
+			h += style.Dim(" · on an older commit")
+		}
+		q := a.Question
+		if q == "" {
+			q = "(explain this)"
+		}
+		out = append(out, h, "  "+boldStyle.Render("Q: "+q))
+		switch {
+		case a.Pending:
+			out = append(out, answerStyle.Render("  thinking… the answer will appear here"))
+		case a.Error != "":
+			out = append(out, redStyle.Render("  ⚠ "+a.Error))
+		default:
+			out = append(out, m.markdown(a.Text, 2))
+		}
+	}
+	return append(out, style.Dim("  Dismiss answers with D on them in the diff (d)"))
 }
 
 func (m Model) commentHeader(c forge.Comment) string {
@@ -647,7 +698,7 @@ func (m Model) View() string {
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "d/enter files changed · m comments · a ask agent · A resume · c all checks · q back · j/k scroll · o open in browser · r reload"
+	footer := "d/enter files changed · m comments · a ask agent · A open agent · c all checks · q back · j/k scroll · o open in browser · r reload"
 	if len(m.lines) > rows {
 		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
 	}

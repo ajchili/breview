@@ -15,7 +15,8 @@ import (
 	"github.com/ajchili/breview/internal/forge"
 )
 
-// Request asks the app to open the agent on a change. Views send it.
+// Request asks the app to put a question to the agent about a change.
+// Views send it.
 type Request struct {
 	Summary forge.ChangeSummary
 	// Change is the loaded change, if the view has it.
@@ -23,16 +24,24 @@ type Request struct {
 	// Focus describes what the user is looking at, e.g.
 	// "internal/x.go, lines 10–14 of the new version". Optional.
 	Focus string
-	// Resume continues the agent's last conversation in this change's
-	// checkout instead of starting a new one.
-	Resume bool
+	// Position is the line or selection Focus describes; the answer is
+	// shown there. Optional.
+	Position *forge.Position
+	// Interactive opens the agent in the terminal (continuing the inline
+	// conversation, if any) instead of answering inline.
+	Interactive bool
 }
+
+// AnswersChanged tells views that a change's inline answers changed.
+type AnswersChanged struct{ Ref forge.ChangeRef }
 
 // Agent is a resolved agent command.
 type Agent struct {
 	// Name is the program's base name ("claude", "opencode", …).
 	Name string
 	Args []string
+	// Ask is the configured headless command (agent.ask), if any.
+	Ask []string
 }
 
 // Known agents, tried in this order when none is configured.
@@ -47,11 +56,11 @@ func Resolve(cfg config.Agent, lookPath func(string) (string, error)) (Agent, er
 		if _, err := lookPath(cfg.Command[0]); err != nil {
 			return Agent{}, fmt.Errorf("agent %q not found on PATH (agent.command in config.yaml)", cfg.Command[0])
 		}
-		return Agent{Name: name(cfg.Command[0]), Args: cfg.Command}, nil
+		return Agent{Name: name(cfg.Command[0]), Args: cfg.Command, Ask: cfg.Ask}, nil
 	}
 	for _, d := range defaults {
 		if _, err := lookPath(d); err == nil {
-			return Agent{Name: d, Args: []string{d}}, nil
+			return Agent{Name: d, Args: []string{d}, Ask: cfg.Ask}, nil
 		}
 	}
 	return Agent{}, errors.New("no agent found: install Claude Code (claude) or OpenCode (opencode), or set agent.command in config.yaml")
@@ -82,20 +91,102 @@ func (a Agent) Command(dir, prompt string, resume bool) (*exec.Cmd, error) {
 	case a.Name == "opencode":
 		args = append(args, "--prompt", prompt)
 	default:
-		replaced := false
-		for i, arg := range args {
-			if strings.Contains(arg, "{prompt}") {
-				args[i] = strings.ReplaceAll(arg, "{prompt}", prompt)
-				replaced = true
-			}
-		}
-		if !replaced {
-			args = append(args, prompt)
-		}
+		args = substitute(args, prompt)
 	}
 	cmd := exec.Command(a.Args[0], args...) //nolint:gosec // the user's configured agent
 	cmd.Dir = dir
 	return cmd, nil
+}
+
+// CanAnswerInline reports whether the agent can answer without taking
+// over the terminal.
+func (a Agent) CanAnswerInline() bool {
+	return a.Name == "claude" || a.Name == "opencode" || len(a.Ask) > 0
+}
+
+// claudeTools are what Claude Code may use when answering inline: reading
+// the code and the change's history, nothing that writes.
+const claudeTools = "--allowedTools=Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
+
+// Headless returns the command that answers prompt non-interactively in
+// dir, printing the answer. cont continues the last conversation there
+// (claude and opencode only; others always get the full prompt).
+func (a Agent) Headless(dir, prompt string, cont bool) (*exec.Cmd, error) {
+	extra := a.Args[1:]
+	var args []string
+	switch {
+	case len(a.Ask) > 0:
+		args = substitute(a.Ask[1:], prompt)
+		cmd := exec.Command(a.Ask[0], args...) //nolint:gosec // the user's configured agent
+		cmd.Dir = dir
+		return cmd, nil
+	case a.Name == "claude":
+		args = append(append(args, extra...), "-p", prompt)
+		if cont {
+			args = append(args, "--continue")
+		}
+		args = append(args, claudeTools)
+	case a.Name == "opencode":
+		args = append([]string{"run"}, extra...)
+		if cont {
+			args = append(args, "--continue")
+		}
+		args = append(args, prompt)
+	default:
+		return nil, fmt.Errorf("set agent.ask in config.yaml to get inline answers from %s", a.Name)
+	}
+	cmd := exec.Command(a.Args[0], args...) //nolint:gosec // the user's configured agent
+	cmd.Dir = dir
+	return cmd, nil
+}
+
+// substitute replaces "{prompt}" in args, or appends prompt.
+func substitute(args []string, prompt string) []string {
+	out := append([]string(nil), args...)
+	replaced := false
+	for i, arg := range out {
+		if strings.Contains(arg, "{prompt}") {
+			out[i] = strings.ReplaceAll(arg, "{prompt}", prompt)
+			replaced = true
+		}
+	}
+	if !replaced {
+		out = append(out, prompt)
+	}
+	return out
+}
+
+// inlineNote asks for answers that fit next to the code.
+const inlineNote = "Your answer is shown inline in a terminal code review, next to the code. " +
+	"Keep it short and direct: a few sentences or a short list, light markdown, no headings. " +
+	"Point to files and lines when it helps."
+
+// InlinePrompt is the first inline question about a change: the full
+// context, the question, and a request for a short answer.
+func InlinePrompt(c *forge.Change, baseRef, focus, question string) string {
+	if strings.TrimSpace(question) == "" {
+		question = "What does this change do, and does anything in it look risky?"
+	}
+	return Prompt(c, baseRef, focus, question) + "\n" + inlineNote + "\n"
+}
+
+// FollowUpPrompt is a later inline question in the same conversation.
+// moved says the checkout was updated to a newer head since the last one.
+func FollowUpPrompt(focus, question string, moved bool) string {
+	var b strings.Builder
+	b.WriteString("Another question about the same change.")
+	if moved {
+		b.WriteString(" The checkout has moved to a newer commit of the change since your last answer; re-read what you need.")
+	}
+	b.WriteString("\n")
+	if focus != "" {
+		fmt.Fprintf(&b, "I'm looking at %s.\n", focus)
+	}
+	if strings.TrimSpace(question) == "" {
+		question = "Explain this part of the change, and whether anything here looks wrong."
+	}
+	fmt.Fprintf(&b, "My question: %s\n\n%s\n", strings.TrimSpace(question), inlineNote)
+	return b.String()
 }
 
 // maxBody caps the description included in the prompt.

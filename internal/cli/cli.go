@@ -149,6 +149,12 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		drafts = nil // commenting disabled rather than losing work
 	}
+	answers, err := state.NewAnswers()
+	if err == nil {
+		_ = answers.RecoverAll()
+	} else {
+		answers = nil // `a` then opens the agent in the terminal
+	}
 	opts := tui.Options{
 		Providers:        byName,
 		CollapsePatterns: c.CollapsePatterns,
@@ -157,6 +163,7 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 		Theme:            c.UI.Theme,
 		Syntax:           c.UI.Syntax,
 		Agent:            c.Agent,
+		Answers:          answers,
 		Inbox: tuiinbox.Options{
 			Initial:   inbox.LoadCache(cachePath),
 			Fetch:     func(ctx context.Context) inbox.Snapshot { return inbox.Fetch(ctx, provs, nil) },
