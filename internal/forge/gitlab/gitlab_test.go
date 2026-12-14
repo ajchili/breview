@@ -405,3 +405,37 @@ func TestListComments(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestListAuthoredIncludesAssigned(t *testing.T) {
+	mr := func(n int, updated string) string {
+		return fmt.Sprintf(`{"iid":%d,"title":"MR","web_url":"https://gl.example/team/app/-/merge_requests/%d",
+			"author":{"username":"me"},"updated_at":"%s"}`, n, n, updated)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/api/v4/merge_requests" || q.Get("state") != "opened" {
+			t.Errorf("unexpected %s %v", r.URL.Path, q)
+		}
+		switch q.Get("scope") {
+		case "created_by_me":
+			fmt.Fprintf(w, `[%s,%s]`, mr(1, "2026-12-01T00:00:00Z"), mr(2, "2026-12-02T00:00:00Z"))
+		case "assigned_to_me":
+			fmt.Fprintf(w, `[%s,%s]`, mr(2, "2026-12-02T00:00:00Z"), mr(3, "2026-12-03T00:00:00Z"))
+		default:
+			t.Errorf("scope = %q", q.Get("scope"))
+		}
+	}))
+	defer srv.Close()
+
+	p, err := New(config.Account{Name: "gl", Kind: config.GitLab, Host: "gl.example", APIURL: srv.URL + "/api/v4"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.ListAuthored(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Ref.Number != 3 || got[2].Ref.Number != 1 {
+		t.Errorf("got %+v", got)
+	}
+}

@@ -82,12 +82,32 @@ func (p *Provider) ListReviewRequested(ctx context.Context) ([]forge.ChangeSumma
 	if err != nil {
 		return nil, err
 	}
-	opts := &gl.ListMergeRequestsOptions{
+	return p.list(ctx, &gl.ListMergeRequestsOptions{
 		ListOptions:      gl.ListOptions{PerPage: 100, Page: 1},
 		State:            gl.Ptr("opened"),
 		Scope:            gl.Ptr("all"),
 		ReviewerUsername: gl.Ptr(user),
+	})
+}
+
+// ListAuthored implements forge.AuthoredLister.
+func (p *Provider) ListAuthored(ctx context.Context) ([]forge.ChangeSummary, error) {
+	var lists [][]forge.ChangeSummary
+	for _, scope := range []string{"created_by_me", "assigned_to_me"} {
+		l, err := p.list(ctx, &gl.ListMergeRequestsOptions{
+			ListOptions: gl.ListOptions{PerPage: 100, Page: 1},
+			State:       gl.Ptr("opened"),
+			Scope:       gl.Ptr(scope),
+		})
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, l)
 	}
+	return forge.MergeLists(lists...), nil
+}
+
+func (p *Provider) list(ctx context.Context, opts *gl.ListMergeRequestsOptions) ([]forge.ChangeSummary, error) {
 	var out []forge.ChangeSummary
 	for {
 		mrs, resp, err := p.client.MergeRequests.ListMergeRequests(opts, gl.WithContext(ctx))

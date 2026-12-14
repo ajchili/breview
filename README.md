@@ -26,7 +26,13 @@ breview auth remove work-gh
 
 Every token is checked against the forge before the account is saved. With `--glab`, breview asks glab for the token each session and again before an OAuth login expires (glab renews it), so nothing goes stale. `BREVIEW_TOKEN_<NAME>` (e.g. `BREVIEW_TOKEN_WORK_GH`) overrides an account's configured source, which is handy for CI or machines without a keyring.
 
-## Asking an agent
+## Inbox
+
+The inbox has two lists; `tab` switches between them.
+
+- **Review requested**: changes waiting for your review. The mark before each title is your own review: `○` none yet, `✓` approved, `✗` changes requested, `●` commented, with `↻` when new commits arrived after it.
+- **Mine**: your own open changes, including ones a coding agent opened as you or assigned to you, so you can review its work before it merges. Open one like any other change to read the diff, leave comments or ask an agent about it. Here the mark sums up the other reviewers: `✗` if anyone requested changes, else `✓` if anyone approved, `●` if anyone commented, `○` if nobody has reviewed yet.
+
 
 Put a cursor on a line in the diff (or select a few with `v`), press `a` and type a question: why is this here, what calls it, is this safe? A coding agent answers in the background, in a checkout of the change, and its answer appears right under that line, so you keep reviewing instead of waiting or switching windows. Press enter without a question to have it explain the line. Follow-up questions continue the same conversation. `a` in a pull/merge request's details asks about the whole change, and the details list every answer under "Agent answers". `D` on an answer in the diff dismisses it.
 

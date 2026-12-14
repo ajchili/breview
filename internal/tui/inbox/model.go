@@ -31,7 +31,8 @@ type Options struct {
 	Now func() time.Time
 	// LookupReview fetches the user's own review of a change; nil means
 	// unknown. Optional; without it no review status is shown.
-	LookupReview func(context.Context, forge.ChangeRef) (*forge.OwnReview, error)
+	// authored asks, for the user's own change, how others reviewed it.
+	LookupReview func(ctx context.Context, ref forge.ChangeRef, authored bool) (*forge.OwnReview, error)
 	// CheckUpdate looks for (and may install) a new breview release and
 	// returns a notice to show, or "". Optional.
 	CheckUpdate func(context.Context) string
@@ -43,6 +44,7 @@ type Model struct {
 	snap       data.Snapshot
 	items      []forge.ChangeSummary
 	sort       data.SortMode
+	list       data.List
 	cursor     int
 	offset     int
 	width      int
@@ -89,7 +91,7 @@ func New(opts Options) Model {
 		opts.Now = time.Now
 	}
 	m := Model{opts: opts, snap: opts.Initial, width: 80, height: 24, sems: map[string]chan struct{}{}}
-	m.items = m.snap.Items(m.sort)
+	m.items = m.snap.Items(m.list, m.sort)
 	return m
 }
 
@@ -211,18 +213,23 @@ func (m *Model) lookupReviews(fresh data.Snapshot) tea.Cmd {
 			sem = make(chan struct{}, lookupsPerAccount)
 			m.sems[r.Account] = sem
 		}
-		for _, it := range r.Items {
-			if m.loading[it.Ref] {
-				continue
+		for _, list := range []struct {
+			items    []forge.ChangeSummary
+			authored bool
+		}{{r.Items, false}, {r.Authored, true}} {
+			for _, it := range list.items {
+				if m.loading[it.Ref] {
+					continue
+				}
+				m.loading[it.Ref] = true
+				gen, ref, lookup, authored := m.gen, it.Ref, m.opts.LookupReview, list.authored
+				cmds = append(cmds, func() tea.Msg {
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					rv, err := lookup(context.Background(), ref, authored)
+					return reviewMsg{gen, ref, rv, err}
+				})
 			}
-			m.loading[it.Ref] = true
-			gen, ref, lookup := m.gen, it.Ref, m.opts.LookupReview
-			cmds = append(cmds, func() tea.Msg {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				rv, err := lookup(context.Background(), ref)
-				return reviewMsg{gen, ref, rv, err}
-			})
 		}
 	}
 	m.total = len(m.loading)
@@ -260,6 +267,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		selected := m.selectedRef()
 		m.sort = m.sort.Next()
 		m.setItems(selected)
+	case "tab", "shift+tab":
+		m.list = 1 - m.list
+		m.cursor, m.offset = 0, 0
+		m.setItems(nil)
 	case "enter", "l", "right":
 		if it, ok := m.selected(); ok {
 			return m, func() tea.Msg { return OpenMsg{it} }
@@ -292,7 +303,7 @@ func (m *Model) selectedRef() *forge.ChangeRef {
 
 // setItems re-sorts and keeps the cursor on the same change if it's still there.
 func (m *Model) setItems(keep *forge.ChangeRef) {
-	m.items = m.snap.Items(m.sort)
+	m.items = m.snap.Items(m.list, m.sort)
 	if keep != nil {
 		for i, it := range m.items {
 			if it.Ref == *keep {
@@ -340,11 +351,11 @@ func (m Model) footerLines() []string {
 	if m.showHelp {
 		lines = append(lines,
 			style.Dim("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
-			style.Dim("enter open · o open in browser · r refresh · s cycle sort · q quit"),
-			reviewLegend(),
+			style.Dim("enter open · o open in browser · r refresh · s cycle sort · tab review requests / mine · q quit"),
+			reviewLegend(m.list),
 		)
 	} else {
-		lines = append(lines, style.Dim("enter open · r refresh · s sort · ? help · q quit"))
+		lines = append(lines, style.Dim("enter open · tab review requests / mine · r refresh · s sort · ? help · q quit"))
 	}
 	return lines
 }
@@ -367,6 +378,7 @@ var (
 	pendingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
 	dismissedStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Bold(true)
 	outdatedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange
+	tabStyle       = lipgloss.NewStyle().Bold(true).Underline(true)
 	noticeStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	loadingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	failedStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightMagenta).Bold(true)
@@ -376,7 +388,7 @@ var (
 func (m Model) View() tea.View {
 	var b strings.Builder
 
-	left := titleStyle.Render("breview") + fmt.Sprintf(" · Review requested (%d)", len(m.items))
+	left := titleStyle.Render("breview") + " · " + m.tabs()
 	var right string
 	switch fetched := m.snap.OldestFetch(); {
 	case m.refreshing:
@@ -395,10 +407,14 @@ func (m Model) View() tea.View {
 	rows := m.visibleRows()
 	switch {
 	case len(m.items) == 0 && m.refreshing:
-		b.WriteString(style.Dim("Loading review requests…") + "\n")
+		b.WriteString(style.Dim("Loading…") + "\n")
 		rows--
 	case len(m.items) == 0:
-		b.WriteString("Nothing is waiting for your review.\n")
+		if m.list == data.ListMine {
+			b.WriteString("You have no open pull/merge requests.\n")
+		} else {
+			b.WriteString("Nothing is waiting for your review.\n")
+		}
 		rows--
 	default:
 		end := min(len(m.items), m.offset+rows)
@@ -463,8 +479,22 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 	return out
 }
 
+// tabs renders the two lists' names and sizes, the shown one highlighted.
+func (m Model) tabs() string {
+	review := fmt.Sprintf("Review requested (%d)", len(m.snap.Items(data.ListReview, m.sort)))
+	mine := fmt.Sprintf("Mine (%d)", len(m.snap.Items(data.ListMine, m.sort)))
+	if m.list == data.ListMine {
+		return style.Dim(review) + "  " + tabStyle.Render(mine)
+	}
+	return tabStyle.Render(review) + "  " + style.Dim(mine)
+}
+
 // reviewLegend explains the review marks, each in its own color.
-func reviewLegend() string {
+func reviewLegend(list data.List) string {
+	who := "you: "
+	if list == data.ListMine {
+		who = "reviewers: "
+	}
 	parts := []string{
 		pendingStyle.Render("○") + style.Dim(" not reviewed"),
 		approvedStyle.Render("✓") + style.Dim(" approved"),
@@ -475,7 +505,7 @@ func reviewLegend() string {
 		loadingStyle.Render(spinnerFrames[0]) + style.Dim(" checking"),
 		failedStyle.Render("?") + style.Dim(" check failed"),
 	}
-	return style.Dim("you: ") + strings.Join(parts, style.Dim(" · "))
+	return style.Dim(who) + strings.Join(parts, style.Dim(" · "))
 }
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

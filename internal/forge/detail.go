@@ -145,6 +145,27 @@ func OwnReviewOf(reviewers []Reviewer, user string) OwnReview {
 	return OwnReview{State: ReviewPending}
 }
 
+// OthersReviewOf sums up how others reviewed the user's own change: changes
+// requested if anyone requested them, else approved if anyone approved,
+// else commented, else pending. It's outdated when every review that
+// decided that state predates the latest push.
+func OthersReviewOf(reviewers []Reviewer, user string) OwnReview {
+	best := OwnReview{State: ReviewPending}
+	rank := map[ReviewState]int{ReviewChangesRequested: 3, ReviewApproved: 2, ReviewCommented: 1}
+	for _, r := range reviewers {
+		if r.Name == user && !r.Team {
+			continue
+		}
+		switch {
+		case rank[r.State] > rank[best.State]:
+			best = OwnReview{State: r.State, Outdated: r.Outdated}
+		case r.State == best.State && rank[r.State] > 0:
+			best.Outdated = best.Outdated && r.Outdated
+		}
+	}
+	return best
+}
+
 // CheckStatus is a CI job's normalized state.
 type CheckStatus string
 

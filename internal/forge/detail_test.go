@@ -75,3 +75,13 @@ func TestMarkOutdatedAndOwnReview(t *testing.T) {
 		t.Errorf("unlisted user / team = %+v", r)
 	}
 }
+
+func TestMergeLists(t *testing.T) {
+	at := func(n int64, h int) ChangeSummary {
+		return ChangeSummary{Ref: ChangeRef{Repo: "o/r", Number: n}, UpdatedAt: time.Date(2026, 1, 1, h, 0, 0, 0, time.UTC)}
+	}
+	got := MergeLists([]ChangeSummary{at(1, 1), at(2, 2)}, []ChangeSummary{at(2, 2), at(3, 3)})
+	if len(got) != 3 || got[0].Ref.Number != 3 || got[1].Ref.Number != 2 || got[2].Ref.Number != 1 {
+		t.Errorf("got %+v", got)
+	}
+}

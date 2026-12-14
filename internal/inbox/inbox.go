@@ -21,6 +21,8 @@ import (
 type AccountResult struct {
 	Account string                `json:"account"`
 	Items   []forge.ChangeSummary `json:"items"`
+	// Authored are the user's own open changes.
+	Authored []forge.ChangeSummary `json:"authored,omitempty"`
 	// FetchedAt is when Items were last fetched successfully. Zero if never.
 	FetchedAt time.Time `json:"fetched_at"`
 	// Err is the most recent fetch error. Items may still hold older data.
@@ -46,10 +48,14 @@ func Fetch(ctx context.Context, provs []forge.Provider, now func() time.Time) Sn
 			defer wg.Done()
 			r := AccountResult{Account: p.Account().Name}
 			items, err := p.ListReviewRequested(ctx)
+			var authored []forge.ChangeSummary
+			if al, ok := p.(forge.AuthoredLister); ok && err == nil {
+				authored, err = al.ListAuthored(ctx)
+			}
 			if err != nil {
 				r.Err = err.Error()
 			} else {
-				r.Items = items
+				r.Items, r.Authored = items, authored
 				r.FetchedAt = now()
 			}
 			results[i] = r
@@ -59,12 +65,13 @@ func Fetch(ctx context.Context, provs []forge.Provider, now func() time.Time) Sn
 	return Snapshot{Results: results}
 }
 
-// LookupOwnReview fetches the account user's own review of a change. The
-// review-requested lists don't say whether the user already reviewed:
-// GitLab keeps approved MRs in the list, and GitHub and Gitea keep PRs
-// requested from the user's team. It returns nil when the account's
-// username isn't known.
-func LookupOwnReview(ctx context.Context, p forge.Provider, ref forge.ChangeRef) (*forge.OwnReview, error) {
+// LookupOwnReview fetches the review state shown beside a change: for one
+// awaiting the user's review, their own review (the review-requested
+// lists don't say whether they already reviewed: GitLab keeps approved MRs
+// in the list, and GitHub and Gitea keep PRs requested from the user's
+// team); for the user's own change (authored), how others reviewed it. It
+// returns nil when the account's username isn't known.
+func LookupOwnReview(ctx context.Context, p forge.Provider, ref forge.ChangeRef, authored bool) (*forge.OwnReview, error) {
 	me := p.Account().Username
 	if me == "" {
 		return nil, nil
@@ -74,22 +81,28 @@ func LookupOwnReview(ctx context.Context, p forge.Provider, ref forge.ChangeRef)
 		return nil, err
 	}
 	r := forge.OwnReviewOf(c.Reviewers, me)
+	if authored {
+		r = forge.OthersReviewOf(c.Reviewers, me)
+	}
 	return &r, nil
 }
 
 // WithOwnReview returns a copy of s with the user's review recorded on ref.
 // s itself is left alone: it may be being saved concurrently.
 func (s Snapshot) WithOwnReview(ref forge.ChangeRef, r *forge.OwnReview) Snapshot {
-	out := Snapshot{Results: slices.Clone(s.Results)}
-	for i := range out.Results {
-		items := out.Results[i].Items
+	set := func(items []forge.ChangeSummary) []forge.ChangeSummary {
 		j := slices.IndexFunc(items, func(it forge.ChangeSummary) bool { return it.Ref == ref })
 		if j < 0 {
-			continue
+			return items
 		}
 		items = slices.Clone(items)
 		items[j].MyReview = r
-		out.Results[i].Items = items
+		return items
+	}
+	out := Snapshot{Results: slices.Clone(s.Results)}
+	for i := range out.Results {
+		out.Results[i].Items = set(out.Results[i].Items)
+		out.Results[i].Authored = set(out.Results[i].Authored)
 	}
 	return out
 }
@@ -109,16 +122,18 @@ func Merge(prev, next Snapshot) Snapshot {
 		switch {
 		case !ok:
 		case r.Err != "":
-			r.Items, r.FetchedAt = o.Items, o.FetchedAt
+			r.Items, r.Authored, r.FetchedAt = o.Items, o.Authored, o.FetchedAt
 		default:
 			// Keep known reviews until they're looked up again.
-			mine := map[forge.ChangeRef]*forge.OwnReview{}
-			for _, it := range o.Items {
-				mine[it.Ref] = it.MyReview
+			known := map[forge.ChangeRef]*forge.OwnReview{}
+			for _, it := range append(slices.Clone(o.Items), o.Authored...) {
+				known[it.Ref] = it.MyReview
 			}
-			for j := range r.Items {
-				if r.Items[j].MyReview == nil {
-					r.Items[j].MyReview = mine[r.Items[j].Ref]
+			for _, items := range [][]forge.ChangeSummary{r.Items, r.Authored} {
+				for j := range items {
+					if items[j].MyReview == nil {
+						items[j].MyReview = known[items[j].Ref]
+					}
 				}
 			}
 		}
@@ -150,11 +165,24 @@ func (s SortMode) String() string {
 // Next returns the following sort mode, wrapping around.
 func (s SortMode) Next() SortMode { return (s + 1) % 3 }
 
-// Items flattens the snapshot into one sorted list.
-func (s Snapshot) Items(mode SortMode) []forge.ChangeSummary {
+// List picks one of the inbox's lists.
+type List int
+
+// Lists, switched between by the TUI.
+const (
+	ListReview List = iota // waiting for the user's review
+	ListMine               // the user's own changes
+)
+
+// Items flattens one list of the snapshot, sorted.
+func (s Snapshot) Items(list List, mode SortMode) []forge.ChangeSummary {
 	var all []forge.ChangeSummary
 	for _, r := range s.Results {
-		all = append(all, r.Items...)
+		if list == ListMine {
+			all = append(all, r.Authored...)
+		} else {
+			all = append(all, r.Items...)
+		}
 	}
 	byUpdated := func(a, b forge.ChangeSummary) int { return b.UpdatedAt.Compare(a.UpdatedAt) }
 	slices.SortStableFunc(all, func(a, b forge.ChangeSummary) int {

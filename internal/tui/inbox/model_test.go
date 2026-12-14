@@ -108,7 +108,7 @@ func TestLooksUpReviewsAfterRefresh(t *testing.T) {
 	m := New(Options{
 		Fetch: func(context.Context) data.Snapshot { return fresh },
 		Now:   func() time.Time { return t0 },
-		LookupReview: func(_ context.Context, ref forge.ChangeRef) (*forge.OwnReview, error) {
+		LookupReview: func(_ context.Context, ref forge.ChangeRef, _ bool) (*forge.OwnReview, error) {
 			<-block
 			if ref.Number == 2 {
 				return nil, errors.New("boom")
@@ -213,7 +213,7 @@ func TestFailedAccountShowsErrorAndKeepsItems(t *testing.T) {
 func TestEmptyStates(t *testing.T) {
 	m := newModel(data.Snapshot{}, nil)
 	m, _ = send(t, m, key("r"))
-	if !strings.Contains(plain(m), "Loading review requests") {
+	if !strings.Contains(plain(m), "Loading…") {
 		t.Errorf("view:\n%s", plain(m))
 	}
 	m.refreshing = false
@@ -284,6 +284,69 @@ func TestReviewMarksAreColored(t *testing.T) {
 	}
 	if approvedStyle.Render("✓") == "✓" {
 		t.Error("styles render no color")
+	}
+}
+
+func TestMineTab(t *testing.T) {
+	mine := change("work", "o/mine", 9, time.Minute)
+	mine.Author = "me"
+	snap := snapshot(change("work", "o/a", 1, time.Hour))
+	snap.Results[0].Authored = []forge.ChangeSummary{mine}
+	var authored []int64
+	m := New(Options{
+		Initial: snap,
+		Fetch:   func(context.Context) data.Snapshot { return snap },
+		Now:     func() time.Time { return t0 },
+		LookupReview: func(_ context.Context, ref forge.ChangeRef, a bool) (*forge.OwnReview, error) {
+			if a {
+				authored = append(authored, ref.Number)
+			}
+			return own(forge.ReviewApproved, false), nil
+		},
+	})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	if out := plain(m); !strings.Contains(out, "Review requested (1)  Mine (1)") || strings.Contains(out, "o/mine") {
+		t.Errorf("review list:\n%s", out)
+	}
+	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if out := plain(m); !strings.Contains(out, "o/mine#9") || strings.Contains(out, "o/a#1") {
+		t.Errorf("mine list:\n%s", out)
+	}
+	_, cmd := send(t, m, key("enter"))
+	if om, ok := cmd().(OpenMsg); !ok || om.Summary.Ref.Number != 9 {
+		t.Errorf("enter opened %#v", om)
+	}
+
+	_, cmd = send(t, m, fetchedMsg{snap})
+	drain(cmd)
+	if len(authored) != 1 || authored[0] != 9 {
+		t.Errorf("authored lookups = %v", authored)
+	}
+
+	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !strings.Contains(plain(m), "o/a#1") {
+		t.Error("shift+tab should switch back")
+	}
+}
+
+func TestMineEmptyState(t *testing.T) {
+	m := newModel(snapshot(change("work", "o/a", 1, time.Hour)), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20}, tea.KeyPressMsg{Code: tea.KeyTab})
+	if out := plain(m); strings.Contains(out, "o/a#1") || !strings.Contains(out, "Mine (0)") {
+		t.Errorf("view:\n%s", out)
+	}
+}
+
+// drain runs cmd and any batched commands it returns, discarding the
+// messages.
+func drain(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if b, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range b {
+			drain(c)
+		}
 	}
 }
 

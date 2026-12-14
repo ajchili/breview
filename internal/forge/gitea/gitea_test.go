@@ -301,3 +301,40 @@ func TestListComments(t *testing.T) {
 		t.Errorf("issue comments aren't paginated; fetched %d times", len(commentQueries))
 	}
 }
+
+func TestListAuthoredIncludesAssigned(t *testing.T) {
+	pr := func(n int, updated string) map[string]any {
+		return map[string]any{
+			"number": n, "title": "PR", "html_url": "https://git.home.lan/team/app/pulls/" + strconv.Itoa(n),
+			"user": map[string]any{"login": "me"}, "repository": map[string]any{"full_name": "team/app"},
+			"pull_request": map[string]any{}, "updated_at": updated,
+		}
+	}
+	var filters []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case q.Get("created") == "true":
+			filters = append(filters, "created")
+			json.NewEncoder(w).Encode([]any{pr(1, "2026-12-01T00:00:00Z"), pr(2, "2026-12-02T00:00:00Z")})
+		case q.Get("assigned") == "true":
+			filters = append(filters, "assigned")
+			json.NewEncoder(w).Encode([]any{pr(2, "2026-12-02T00:00:00Z"), pr(3, "2026-12-03T00:00:00Z")})
+		default:
+			t.Errorf("query = %v", q)
+		}
+	}))
+	defer srv.Close()
+
+	acct := config.Account{Name: "home", Kind: config.Gitea, Host: "git.home.lan", APIURL: srv.URL + "/api/v1"}
+	got, err := New(acct, "tok", srv.Client()).ListAuthored(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Ref.Number != 3 || got[2].Ref.Number != 1 {
+		t.Errorf("got %+v", got)
+	}
+	if len(filters) != 2 {
+		t.Errorf("filters = %v", filters)
+	}
+}

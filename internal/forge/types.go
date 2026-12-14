@@ -3,6 +3,7 @@ package forge
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ajchili/breview/internal/config"
@@ -62,6 +63,34 @@ type Provider interface {
 	GetDiff(ctx context.Context, ref ChangeRef) ([]diff.File, error)
 	// ListThreads returns inline (diff) discussion threads.
 	ListThreads(ctx context.Context, ref ChangeRef) ([]Thread, error)
+}
+
+// AuthoredLister is implemented by providers that can list the account
+// user's own open changes: opened by them (including by an agent using
+// their login) or assigned to them (as agents that open PRs under their
+// own name do, e.g. Copilot).
+type AuthoredLister interface {
+	ListAuthored(ctx context.Context) ([]ChangeSummary, error)
+}
+
+// MergeLists combines change lists, dropping repeats and sorting by most
+// recently updated.
+func MergeLists(lists ...[]ChangeSummary) []ChangeSummary {
+	seen := map[ChangeRef]bool{}
+	var out []ChangeSummary
+	for _, l := range lists {
+		for _, c := range l {
+			if !seen[c.Ref] {
+				seen[c.Ref] = true
+				out = append(out, c)
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ChangeSummary) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	if len(out) > MaxInboxItems {
+		out = out[:MaxInboxItems]
+	}
+	return out
 }
 
 // MaxInboxItems caps how many changes one account contributes to the inbox.

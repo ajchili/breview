@@ -43,14 +43,42 @@ func (p *Provider) Account() config.Account { return p.acct }
 // includes requests made to teams the user belongs to.
 const reviewRequestedQuery = "is:pr is:open archived:false review-requested:@me"
 
+// authoredQuery and assignedQuery match the user's own open pull
+// requests (see forge.AuthoredLister).
+const (
+	authoredQuery = "is:pr is:open archived:false author:@me"
+	assignedQuery = "is:pr is:open archived:false assignee:@me"
+)
+
 // ListReviewRequested implements forge.Provider.
 func (p *Provider) ListReviewRequested(ctx context.Context) ([]forge.ChangeSummary, error) {
+	out, err := p.search(ctx, reviewRequestedQuery)
+	if err != nil {
+		return nil, fmt.Errorf("search review requests: %w", err)
+	}
+	return out, nil
+}
+
+// ListAuthored implements forge.AuthoredLister.
+func (p *Provider) ListAuthored(ctx context.Context) ([]forge.ChangeSummary, error) {
+	authored, err := p.search(ctx, authoredQuery)
+	if err != nil {
+		return nil, fmt.Errorf("search your pull requests: %w", err)
+	}
+	assigned, err := p.search(ctx, assignedQuery)
+	if err != nil {
+		return nil, fmt.Errorf("search pull requests assigned to you: %w", err)
+	}
+	return forge.MergeLists(authored, assigned), nil
+}
+
+func (p *Provider) search(ctx context.Context, query string) ([]forge.ChangeSummary, error) {
 	opts := &gh.SearchOptions{Sort: "updated", Order: "desc", ListOptions: gh.ListOptions{PerPage: 100}}
 	var out []forge.ChangeSummary
 	for {
-		res, resp, err := p.client.Search.Issues(ctx, reviewRequestedQuery, opts)
+		res, resp, err := p.client.Search.Issues(ctx, query, opts)
 		if err != nil {
-			return nil, fmt.Errorf("search review requests: %w", err)
+			return nil, err
 		}
 		for _, is := range res.Issues {
 			repo, err := repoFromURL(is.GetRepositoryURL())

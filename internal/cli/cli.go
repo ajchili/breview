@@ -172,12 +172,12 @@ func (a *app) runTUI(cmd *cobra.Command, _ []string) error {
 			CheckUpdate: func(ctx context.Context) string {
 				return a.backgroundUpdate(ctx, c.UpdateMode())
 			},
-			LookupReview: func(ctx context.Context, ref forge.ChangeRef) (*forge.OwnReview, error) {
+			LookupReview: func(ctx context.Context, ref forge.ChangeRef, authored bool) (*forge.OwnReview, error) {
 				p, ok := byName[ref.Account]
 				if !ok {
 					return nil, nil
 				}
-				return inbox.LookupOwnReview(ctx, p, ref)
+				return inbox.LookupOwnReview(ctx, p, ref, authored)
 			},
 		},
 	}

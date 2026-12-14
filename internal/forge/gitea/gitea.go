@@ -64,18 +64,41 @@ type issue struct {
 
 // ListReviewRequested implements forge.Provider.
 func (p *Provider) ListReviewRequested(ctx context.Context) ([]forge.ChangeSummary, error) {
+	out, err := p.search(ctx, "review_requested")
+	if err != nil {
+		return nil, fmt.Errorf("search review requests: %w", err)
+	}
+	return out, nil
+}
+
+// ListAuthored implements forge.AuthoredLister.
+func (p *Provider) ListAuthored(ctx context.Context) ([]forge.ChangeSummary, error) {
+	created, err := p.search(ctx, "created")
+	if err != nil {
+		return nil, fmt.Errorf("search your pull requests: %w", err)
+	}
+	assigned, err := p.search(ctx, "assigned")
+	if err != nil {
+		return nil, fmt.Errorf("search pull requests assigned to you: %w", err)
+	}
+	return forge.MergeLists(created, assigned), nil
+}
+
+// search lists open pull requests matching one of the issue search's
+// "involving me" filters (review_requested, created, …).
+func (p *Provider) search(ctx context.Context, filter string) ([]forge.ChangeSummary, error) {
 	var out []forge.ChangeSummary
 	for page := 1; ; page++ {
 		q := url.Values{
-			"type":             {"pulls"},
-			"state":            {"open"},
-			"review_requested": {"true"},
-			"limit":            {strconv.Itoa(pageSize)},
-			"page":             {strconv.Itoa(page)},
+			"type":  {"pulls"},
+			"state": {"open"},
+			filter:  {"true"},
+			"limit": {strconv.Itoa(pageSize)},
+			"page":  {strconv.Itoa(page)},
 		}
 		var issues []issue
 		if err := p.get(ctx, "/repos/issues/search?"+q.Encode(), &issues); err != nil {
-			return nil, fmt.Errorf("search review requests: %w", err)
+			return nil, err
 		}
 		for _, is := range issues {
 			out = append(out, forge.ChangeSummary{

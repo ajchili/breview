@@ -17,6 +17,7 @@ type fakeProvider struct {
 	name    string
 	user    string
 	items   []forge.ChangeSummary
+	mine    []forge.ChangeSummary
 	changes map[int64]*forge.Change
 	err     error
 }
@@ -74,18 +75,83 @@ func TestLookupOwnReview(t *testing.T) {
 	}}
 	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
 	ctx := context.Background()
-	if r, err := LookupOwnReview(ctx, p, ref(1)); err != nil || *r != (forge.OwnReview{State: forge.ReviewApproved, Outdated: true}) {
+	if r, err := LookupOwnReview(ctx, p, ref(1), false); err != nil || *r != (forge.OwnReview{State: forge.ReviewApproved, Outdated: true}) {
 		t.Errorf("1 = %+v, %v", r, err)
 	}
-	if r, err := LookupOwnReview(ctx, p, ref(2)); err != nil || r.State != forge.ReviewPending {
+	if r, err := LookupOwnReview(ctx, p, ref(2), false); err != nil || r.State != forge.ReviewPending {
 		t.Errorf("2 = %+v, %v", r, err)
 	}
-	if _, err := LookupOwnReview(ctx, p, ref(3)); err == nil {
+	if _, err := LookupOwnReview(ctx, p, ref(3), false); err == nil {
 		t.Error("want error")
 	}
 	p.user = ""
-	if r, err := LookupOwnReview(ctx, p, ref(1)); r != nil || err != nil {
+	if r, err := LookupOwnReview(ctx, p, ref(1), false); r != nil || err != nil {
 		t.Errorf("no username = %+v, %v", r, err)
+	}
+}
+
+type authoredProvider struct{ fakeProvider }
+
+func (f authoredProvider) ListAuthored(context.Context) ([]forge.ChangeSummary, error) {
+	return f.mine, f.err
+}
+
+func TestFetchListsAuthored(t *testing.T) {
+	snap := Fetch(context.Background(), []forge.Provider{
+		authoredProvider{fakeProvider{name: "a", items: []forge.ChangeSummary{item("a", "o/r", 1, 0)}, mine: []forge.ChangeSummary{item("a", "o/mine", 7, 0)}}},
+		fakeProvider{name: "b", items: []forge.ChangeSummary{item("b", "o/s", 2, 0)}},
+	}, func() time.Time { return t0 })
+	if got := snap.Items(ListMine, SortUpdated); len(got) != 1 || got[0].Ref.Repo != "o/mine" {
+		t.Errorf("mine = %+v", got)
+	}
+	if got := snap.Items(ListReview, SortUpdated); len(got) != 2 {
+		t.Errorf("review = %+v", got)
+	}
+}
+
+func TestLookupOthersReview(t *testing.T) {
+	p := fakeProvider{name: "a", user: "me", changes: map[int64]*forge.Change{
+		1: {Reviewers: []forge.Reviewer{
+			{Name: "me", State: forge.ReviewChangesRequested},
+			{Name: "bob", State: forge.ReviewApproved, Outdated: true},
+		}},
+		2: {Reviewers: []forge.Reviewer{
+			{Name: "bob", State: forge.ReviewApproved},
+			{Name: "eve", State: forge.ReviewChangesRequested, Outdated: true},
+		}},
+		3: {Reviewers: []forge.Reviewer{{Name: "bob", State: forge.ReviewPending}}},
+	}}
+	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
+	ctx := context.Background()
+	for n, want := range map[int64]forge.OwnReview{
+		1: {State: forge.ReviewApproved, Outdated: true}, // own review ignored
+		2: {State: forge.ReviewChangesRequested, Outdated: true},
+		3: {State: forge.ReviewPending},
+	} {
+		if r, err := LookupOwnReview(ctx, p, ref(n), true); err != nil || *r != want {
+			t.Errorf("%d = %+v, %v; want %+v", n, r, err, want)
+		}
+	}
+}
+
+func TestWithOwnReviewUpdatesAuthored(t *testing.T) {
+	orig := Snapshot{Results: []AccountResult{{Account: "a", Authored: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
+	got := orig.WithOwnReview(orig.Results[0].Authored[0].Ref, &forge.OwnReview{State: forge.ReviewApproved})
+	if got.Results[0].Authored[0].MyReview == nil || orig.Results[0].Authored[0].MyReview != nil {
+		t.Errorf("got %+v", got.Results[0].Authored[0])
+	}
+}
+
+func TestMergeKeepsAuthoredOnError(t *testing.T) {
+	mine := item("a", "o/mine", 1, 0)
+	mine.MyReview = &forge.OwnReview{State: forge.ReviewApproved}
+	prev := Snapshot{Results: []AccountResult{{Account: "a", Authored: []forge.ChangeSummary{mine}}}}
+	if got := Merge(prev, Snapshot{Results: []AccountResult{{Account: "a", Err: "x"}}}); len(got.Results[0].Authored) != 1 {
+		t.Errorf("authored dropped on error: %+v", got.Results[0])
+	}
+	next := Snapshot{Results: []AccountResult{{Account: "a", Authored: []forge.ChangeSummary{item("a", "o/mine", 1, 0)}}}}
+	if got := Merge(prev, next).Results[0].Authored; got[0].MyReview == nil {
+		t.Errorf("review state not carried: %+v", got)
 	}
 }
 
@@ -145,7 +211,7 @@ func TestItemsSorting(t *testing.T) {
 	}
 	check := func(mode SortMode, want ...string) {
 		t.Helper()
-		got := refs(s.Items(mode))
+		got := refs(s.Items(ListReview, mode))
 		for i := range want {
 			if i >= len(got) || got[i] != want[i] {
 				t.Errorf("%v: got %v, want %v", mode, got, want)

@@ -429,3 +429,39 @@ func TestListComments(t *testing.T) {
 		}
 	}
 }
+
+func TestListAuthoredIncludesAssigned(t *testing.T) {
+	var srvURL string
+	pr := func(n int, updated string) string {
+		return fmt.Sprintf(`{"number":%d,"title":"PR","html_url":"https://ghe/o/r/pull/%d",
+			"repository_url":"%s/api/v3/repos/o/r","user":{"login":"me"},"updated_at":"%s"}`, n, n, srvURL, updated)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch q := r.URL.Query().Get("q"); q {
+		case authoredQuery:
+			fmt.Fprintf(w, `{"items":[%s,%s]}`, pr(1, "2026-12-01T00:00:00Z"), pr(2, "2026-12-02T00:00:00Z"))
+		case assignedQuery: // e.g. an agent's PR assigned to the user; #2 repeats
+			fmt.Fprintf(w, `{"items":[%s,%s]}`, pr(3, "2026-12-03T00:00:00Z"), pr(2, "2026-12-02T00:00:00Z"))
+		default:
+			t.Errorf("q = %q", q)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	p, err := New(config.Account{Name: "ghe", Kind: config.GitHub, Host: "ghe", APIURL: srv.URL + "/api/v3"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.ListAuthored(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nums []int64
+	for _, c := range got {
+		nums = append(nums, c.Ref.Number)
+	}
+	if fmt.Sprint(nums) != "[3 2 1]" {
+		t.Errorf("numbers = %v, want newest first without repeats", nums)
+	}
+}
