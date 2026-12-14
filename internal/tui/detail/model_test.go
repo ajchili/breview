@@ -23,6 +23,7 @@ type fakeProvider struct {
 	checks    []forge.Check
 	checksErr error
 	gotSHA    string
+	threads   []forge.Thread
 }
 
 func (f *fakeProvider) Account() config.Account { return config.Account{Name: "work", Username: "me"} }
@@ -69,11 +70,20 @@ func sampleChange() *forge.Change {
 func load(t *testing.T, p *fakeProvider, w, h int) Model {
 	t.Helper()
 	m := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: w, Height: h, Dark: true})
-	cmd := m.Init()
+	return drive(m, m.Init())
+}
+
+// drive runs cmd and everything it leads to, batches included.
+func drive(m Model, cmd tea.Cmd) Model {
 	for cmd != nil {
-		var next tea.Cmd
-		m, next = m.Update(cmd())
-		cmd = next
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				m = drive(m, c)
+			}
+			return m
+		}
+		m, cmd = m.Update(msg)
 	}
 	return m
 }
@@ -128,11 +138,7 @@ func TestLoadErrorsAndRetry(t *testing.T) {
 	if cmd == nil || !m.loading {
 		t.Fatal("r should reload")
 	}
-	for cmd != nil {
-		var next tea.Cmd
-		m, next = m.Update(cmd())
-		cmd = next
-	}
+	m = drive(m, cmd)
 	out := plain(m)
 	if !strings.Contains(out, "@alice") || !strings.Contains(out, "Could not load checks: forbidden") {
 		t.Errorf("view:\n%s", out)
@@ -231,5 +237,60 @@ func TestChecksAllPassingShowsSummaryOnly(t *testing.T) {
 	}
 }
 func (f *fakeProvider) ListThreads(context.Context, forge.ChangeRef) ([]forge.Thread, error) {
-	return nil, nil
+	return f.threads, nil
+}
+
+// commentingProvider also lists the conversation.
+type commentingProvider struct {
+	*fakeProvider
+	comments []forge.Comment
+	err      error
+}
+
+func (c commentingProvider) ListComments(context.Context, forge.ChangeRef) ([]forge.Comment, error) {
+	return c.comments, c.err
+}
+
+func TestShowsConversationAndInlineThreads(t *testing.T) {
+	fp := &fakeProvider{change: sampleChange(), threads: []forge.Thread{
+		{Path: "a.go", Line: 12, Comments: []forge.Comment{
+			{Author: "carol", Body: "Why retry here?\nmore detail"}, {Author: "alice", Body: "Flaky API"},
+		}},
+		{Path: "b.go", Line: 0, Resolved: true, Comments: []forge.Comment{{Author: "bob", Body: "typo"}}},
+	}}
+	p := commentingProvider{fakeProvider: fp, comments: []forge.Comment{
+		{Author: "bob", Body: "Looks **good** overall", CreatedAt: t0.Add(-5 * time.Hour)},
+		{Author: "carol", Body: "", CreatedAt: t0.Add(-time.Hour), Review: forge.ReviewChangesRequested},
+	}}
+	m := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: 100, Height: 80, Dark: true})
+	m = drive(m, m.Init())
+	out := plain(m)
+	for _, want := range []string{
+		"Conversation (2)", "@bob · 5h ago", "Looks good overall", "@carol · 1h ago · ✗ changes requested",
+		"Inline comments (2, 1 unresolved)",
+		"● a.go:12  @carol Why retry here? · 1 reply",
+		"✓ b.go  @bob typo · outdated · resolved",
+		"d opens the diff",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "more detail") {
+		t.Error("thread overview should show only the first line")
+	}
+
+	// m jumps to the comments.
+	small := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: 100, Height: 12, Dark: true})
+	small = drive(small, small.Init())
+	small, _ = small.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if got := plain(small); !strings.Contains(got, "Conversation (2)") {
+		t.Errorf("m should scroll to the comments:\n%s", got)
+	}
+
+	p.err = errors.New("HTTP 500")
+	errView := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: 100, Height: 80})
+	if got := plain(drive(errView, errView.Init())); !strings.Contains(got, "Could not load comments: HTTP 500") {
+		t.Errorf("error not shown:\n%s", got)
+	}
 }

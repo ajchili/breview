@@ -378,3 +378,30 @@ func TestTokenSourceSendsBearer(t *testing.T) {
 		t.Errorf("auths = %q, clone token %q", auths, src.Token)
 	}
 }
+
+func TestListComments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v4/projects/group%2Fproj/merge_requests/12/notes" {
+			t.Errorf("unexpected path %s", r.URL.EscapedPath())
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `[
+			{"id":1,"body":"General question","author":{"username":"bob"},"system":false,"created_at":"2026-12-01T00:00:00Z"},
+			{"id":2,"body":"On a line","author":{"username":"bob"},"system":false,"type":"DiffNote","position":{"new_line":3},"created_at":"2026-12-02T00:00:00Z"},
+			{"id":3,"body":"added 1 commit","author":{"username":"alice"},"system":true,"created_at":"2026-12-03T00:00:00Z"},
+			{"id":4,"body":"approved this merge request","author":{"username":"carol"},"system":true,"created_at":"2026-12-04T00:00:00Z"}]`)
+	}))
+	defer srv.Close()
+	p, err := New(config.Account{Name: "gl", Kind: config.GitLab, Host: "gl", APIURL: srv.URL + "/api/v4", Username: "me"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.ListComments(context.Background(), forge.ChangeRef{Repo: "group/proj", Number: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Body != "General question" || got[1].Author != "carol" || got[1].Review != forge.ReviewApproved || got[1].Body != "" {
+		t.Errorf("got %+v", got)
+	}
+}

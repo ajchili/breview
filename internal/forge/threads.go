@@ -15,12 +15,27 @@ const (
 	SideNew Side = "new" // the right / head version (added and context lines)
 )
 
-// Comment is one comment in a thread.
+// Comment is one comment in a thread or in a change's conversation.
 type Comment struct {
 	ID        string
 	Author    string
 	Body      string
 	CreatedAt time.Time
+	// Review is set on conversation entries that are submitted reviews
+	// (the verdict, with the review's summary as Body, which may be empty).
+	Review ReviewState
+}
+
+// CommentLister is implemented by providers that can list a change's
+// conversation: comments not attached to a diff line, and submitted
+// reviews, oldest first.
+type CommentLister interface {
+	ListComments(ctx context.Context, ref ChangeRef) ([]Comment, error)
+}
+
+// SortComments orders comments oldest first.
+func SortComments(cs []Comment) {
+	slices.SortStableFunc(cs, func(a, b Comment) int { return a.CreatedAt.Compare(b.CreatedAt) })
 }
 
 // Thread is an inline discussion anchored to a line of a file.

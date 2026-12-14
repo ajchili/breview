@@ -270,3 +270,34 @@ func TestSetResolved(t *testing.T) {
 		t.Errorf("paths = %v", paths)
 	}
 }
+
+func TestListComments(t *testing.T) {
+	var commentQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/team/app/issues/4/comments":
+			commentQueries = append(commentQueries, r.URL.RawQuery)
+			fmt.Fprint(w, `[{"id":1,"user":{"login":"bob"},"body":"Nice","created_at":"2026-12-02T00:00:00Z"}]`)
+		case "/api/v1/repos/team/app/pulls/4/reviews":
+			fmt.Fprint(w, `[
+				{"id":5,"user":{"login":"carol"},"state":"REQUEST_REVIEW"},
+				{"id":6,"user":{"login":"dan"},"state":"APPROVED","body":"LGTM","submitted_at":"2026-12-03T00:00:00Z"},
+				{"id":7,"user":{"login":"erin"},"state":"COMMENT","body":"","submitted_at":"2026-12-01T00:00:00Z"}]`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	p := New(config.Account{Name: "home", Kind: config.Gitea, Host: "h", APIURL: srv.URL + "/api/v1"}, "tok", srv.Client())
+	got, err := p.ListComments(context.Background(), forge.ChangeRef{Repo: "team/app", Number: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Author != "bob" || got[1].Author != "dan" || got[1].Review != forge.ReviewApproved || got[1].Body != "LGTM" {
+		t.Errorf("got %+v", got)
+	}
+	if len(commentQueries) != 1 {
+		t.Errorf("issue comments aren't paginated; fetched %d times", len(commentQueries))
+	}
+}

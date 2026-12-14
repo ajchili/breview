@@ -596,3 +596,42 @@ func (p *Provider) SetResolved(ctx context.Context, ref forge.ChangeRef, t forge
 	}
 	return nil
 }
+
+// ListComments implements forge.CommentLister: the MR's notes that aren't
+// on a diff line (those are threads), plus approvals and change requests,
+// which GitLab records as system notes.
+func (p *Provider) ListComments(ctx context.Context, ref forge.ChangeRef) ([]forge.Comment, error) {
+	opts := &gl.ListMergeRequestNotesOptions{
+		ListOptions: gl.ListOptions{PerPage: 100, Page: 1},
+		OrderBy:     gl.Ptr("created_at"),
+		Sort:        gl.Ptr("asc"),
+	}
+	var out []forge.Comment
+	for {
+		notes, resp, err := p.client.Notes.ListMergeRequestNotes(ref.Repo, ref.Number, opts, gl.WithContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("list comments for %s: %w", ref, err)
+		}
+		for _, n := range notes {
+			c := forge.Comment{ID: strconv.FormatInt(n.ID, 10), Author: n.Author.Username, Body: n.Body}
+			if n.CreatedAt != nil {
+				c.CreatedAt = *n.CreatedAt
+			}
+			switch {
+			case n.System && strings.HasPrefix(n.Body, "approved this merge request"):
+				c.Review, c.Body = forge.ReviewApproved, ""
+			case n.System && strings.HasPrefix(n.Body, "requested changes"):
+				c.Review, c.Body = forge.ReviewChangesRequested, ""
+			case n.System, n.Position != nil, n.Type == "DiffNote":
+				continue // events, and comments on diff lines
+			}
+			out = append(out, c)
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	forge.SortComments(out)
+	return out, nil
+}

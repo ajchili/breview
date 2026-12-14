@@ -181,6 +181,8 @@ type branch struct {
 }
 
 type review struct {
+	ID   int64  `json:"id"`
+	Body string `json:"body"`
 	User struct {
 		Login string `json:"login"`
 	} `json:"user"`
@@ -542,4 +544,47 @@ func (p *Provider) SetResolved(ctx context.Context, ref forge.ChangeRef, t forge
 	}
 	path := fmt.Sprintf("%s/pulls/comments/%s/%s", repoPath(ref), url.PathEscape(t.ID), action)
 	return p.send(ctx, http.MethodPost, path, map[string]any{}, nil)
+}
+
+// ListComments implements forge.CommentLister: the PR's conversation
+// comments, plus submitted reviews that carry a verdict or a summary.
+func (p *Provider) ListComments(ctx context.Context, ref forge.ChangeRef) ([]forge.Comment, error) {
+	base := repoPath(ref)
+	var out []forge.Comment
+	// This endpoint isn't paginated: it returns every comment.
+	var cs []struct {
+		ID   int64 `json:"id"`
+		User struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Body      string    `json:"body"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := p.get(ctx, fmt.Sprintf("%s/issues/%d/comments", base, ref.Number), &cs); err != nil {
+		return nil, fmt.Errorf("list comments for %s: %w", ref, err)
+	}
+	for _, c := range cs {
+		out = append(out, forge.Comment{ID: strconv.FormatInt(c.ID, 10), Author: c.User.Login, Body: c.Body, CreatedAt: c.CreatedAt})
+	}
+	for page := 1; ; page++ {
+		var reviews []review
+		q := url.Values{"limit": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}}
+		if err := p.get(ctx, fmt.Sprintf("%s/pulls/%d/reviews?%s", base, ref.Number, q.Encode()), &reviews); err != nil {
+			return nil, fmt.Errorf("list reviews for %s: %w", ref, err)
+		}
+		for _, r := range reviews {
+			st, ok := reviewState(r.State, r.Dismissed)
+			if !ok || (st == forge.ReviewCommented && strings.TrimSpace(r.Body) == "") {
+				continue
+			}
+			out = append(out, forge.Comment{
+				ID: "review-" + strconv.FormatInt(r.ID, 10), Author: r.User.Login, Body: r.Body, CreatedAt: r.SubmittedAt, Review: st,
+			})
+		}
+		if len(reviews) < pageSize {
+			break
+		}
+	}
+	forge.SortComments(out)
+	return out, nil
 }

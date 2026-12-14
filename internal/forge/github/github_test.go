@@ -388,3 +388,44 @@ func TestSetResolved(t *testing.T) {
 		t.Error("unknown thread should error")
 	}
 }
+
+func TestListComments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/repos/o/r/issues/7/comments":
+			fmt.Fprint(w, `[{"id":1,"user":{"login":"bob"},"body":"Looks good","created_at":"2026-12-02T00:00:00Z"}]`)
+		case "/api/v3/repos/o/r/pulls/7/reviews":
+			fmt.Fprint(w, `[
+				{"id":10,"user":{"login":"carol"},"state":"CHANGES_REQUESTED","body":"Please fix","submitted_at":"2026-12-01T00:00:00Z"},
+				{"id":11,"user":{"login":"dan"},"state":"COMMENTED","body":"","submitted_at":"2026-12-03T00:00:00Z"},
+				{"id":12,"user":{"login":"erin"},"state":"APPROVED","body":"","submitted_at":"2026-12-04T00:00:00Z"},
+				{"id":13,"user":{"login":"me"},"state":"PENDING","body":"draft"}]`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	p, err := New(config.Account{Name: "ghe", Kind: config.GitHub, Host: "ghe", APIURL: srv.URL + "/api/v3"}, "tok", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.ListComments(context.Background(), forge.ChangeRef{Repo: "o/r", Number: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Oldest first; comment-only reviews without a summary and pending
+	// drafts are left out.
+	want := []struct {
+		author string
+		review forge.ReviewState
+	}{{"carol", forge.ReviewChangesRequested}, {"bob", ""}, {"erin", forge.ReviewApproved}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i, w := range want {
+		if got[i].Author != w.author || got[i].Review != w.review {
+			t.Errorf("[%d] = %+v, want %+v", i, got[i], w)
+		}
+	}
+}

@@ -426,3 +426,57 @@ func ghSide(s forge.Side) string {
 	}
 	return "RIGHT"
 }
+
+// ListComments implements forge.CommentLister: the PR's conversation
+// comments, plus submitted reviews that carry a verdict or a summary.
+func (p *Provider) ListComments(ctx context.Context, ref forge.ChangeRef) ([]forge.Comment, error) {
+	owner, name := splitRepo(ref.Repo)
+	var out []forge.Comment
+	opts := &gh.IssueListCommentsOptions{ListOptions: gh.ListOptions{PerPage: 100}}
+	for {
+		cs, resp, err := p.client.Issues.ListComments(ctx, owner, name, int(ref.Number), opts)
+		if err != nil {
+			return nil, fmt.Errorf("list comments for %s: %w", ref, err)
+		}
+		for _, c := range cs {
+			out = append(out, forge.Comment{
+				ID:        strconv.FormatInt(c.GetID(), 10),
+				Author:    c.GetUser().GetLogin(),
+				Body:      c.GetBody(),
+				CreatedAt: c.GetCreatedAt().Time,
+			})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		opts.Page = resp.NextPage
+	}
+	ropts := &gh.ListOptions{PerPage: 100}
+	for {
+		reviews, resp, err := p.client.PullRequests.ListReviews(ctx, owner, name, int(ref.Number), ropts)
+		if err != nil {
+			return nil, fmt.Errorf("list reviews for %s: %w", ref, err)
+		}
+		for _, r := range reviews {
+			st, ok := reviewState(r.GetState())
+			// A comment-only review without a summary is just its inline
+			// comments, which are shown with the diff.
+			if !ok || (st == forge.ReviewCommented && strings.TrimSpace(r.GetBody()) == "") {
+				continue
+			}
+			out = append(out, forge.Comment{
+				ID:        "review-" + strconv.FormatInt(r.GetID(), 10),
+				Author:    r.GetUser().GetLogin(),
+				Body:      r.GetBody(),
+				CreatedAt: r.GetSubmittedAt().Time,
+				Review:    st,
+			})
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		ropts.Page = resp.NextPage
+	}
+	forge.SortComments(out)
+	return out, nil
+}

@@ -57,11 +57,23 @@ type Model struct {
 	checksBusy bool
 	allChecks  bool // list every check, not just failures
 
+	// The conversation (nil provider support: commentsOff) and the inline
+	// threads, loaded with the change.
+	comments     []forge.Comment
+	commentsErr  error
+	commentsBusy bool
+	commentsOff  bool
+	threads      []forge.Thread
+	threadsErr   error
+	threadsBusy  bool
+
 	width, height int
 	dark          bool
 	offset        int
 	lines         []string
-	status        string
+	// commentsAt is the line where the comments start (for m).
+	commentsAt int
+	status     string
 }
 
 var nextSeq atomic.Uint64
@@ -79,6 +91,18 @@ type checksMsg struct {
 }
 
 type openedMsg struct{ err error }
+
+type commentsMsg struct {
+	seq      uint64
+	comments []forge.Comment
+	err      error
+}
+
+type threadsMsg struct {
+	seq     uint64
+	threads []forge.Thread
+	err     error
+}
 
 // New creates the view. Call Init to start loading.
 func New(opts Options) Model {
@@ -100,6 +124,26 @@ func (m Model) loadChange() tea.Cmd {
 		c, err := p.GetChange(context.Background(), ref)
 		return changeMsg{seq, c, err}
 	}
+}
+
+// loadComments starts loading the conversation and the inline threads.
+func (m *Model) loadComments() tea.Cmd {
+	p, ref, seq := m.opts.Provider, m.opts.Summary.Ref, m.seq
+	m.threadsBusy = true
+	cmds := []tea.Cmd{func() tea.Msg {
+		ts, err := p.ListThreads(context.Background(), ref)
+		return threadsMsg{seq, ts, err}
+	}}
+	if cl, ok := p.(forge.CommentLister); ok {
+		m.commentsBusy = true
+		cmds = append(cmds, func() tea.Msg {
+			cs, err := cl.ListComments(context.Background(), ref)
+			return commentsMsg{seq, cs, err}
+		})
+	} else {
+		m.commentsOff = true
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) loadChecks(headSHA string) tea.Cmd {
@@ -127,13 +171,32 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.loading = false
 		m.change, m.changeErr = msg.change, msg.err
-		var cmd tea.Cmd
-		if msg.err == nil && msg.change.HeadSHA != "" {
-			m.checksBusy = true
-			cmd = m.loadChecks(msg.change.HeadSHA)
+		var cmds []tea.Cmd
+		if msg.err == nil {
+			if msg.change.HeadSHA != "" {
+				m.checksBusy = true
+				cmds = append(cmds, m.loadChecks(msg.change.HeadSHA))
+			}
+			cmds = append(cmds, m.loadComments())
 		}
 		m.rebuild()
-		return m, cmd
+		return m, tea.Batch(cmds...)
+
+	case commentsMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.commentsBusy = false
+		m.comments, m.commentsErr = msg.comments, msg.err
+		m.rebuild()
+
+	case threadsMsg:
+		if msg.seq != m.seq {
+			return m, nil
+		}
+		m.threadsBusy = false
+		m.threads, m.threadsErr = msg.threads, msg.err
+		m.rebuild()
 
 	case checksMsg:
 		if msg.seq != m.seq {
@@ -185,6 +248,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "a", "A":
 		req := agent.Request{Summary: m.opts.Summary, Change: m.change, Resume: msg.String() == "A"}
 		return m, func() tea.Msg { return req }
+	case "m":
+		m.offset = 0
+		m.scroll(m.commentsAt)
 	case "c":
 		m.allChecks = !m.allChecks
 		m.rebuild()
@@ -221,6 +287,7 @@ func (m *Model) rebuild() {
 	var b []string
 	add := func(s ...string) { b = append(b, s...) }
 	c := m.change
+	commentsIdx := -1 // where the comments start in b
 
 	switch {
 	case c == nil && m.loading:
@@ -235,13 +302,19 @@ func (m *Model) rebuild() {
 		add(m.checkLines()...)
 		add("", sectionStyle.Render("Description"))
 		add(m.descriptionLines(c.Body)...)
+		commentsIdx = len(b)
+		add(m.commentLines()...)
 	}
 
 	var lines []string
-	for _, l := range b {
+	commentsAt := 0
+	for i, l := range b {
+		if i == commentsIdx {
+			commentsAt = len(lines)
+		}
 		lines = append(lines, strings.Split(l, "\n")...)
 	}
-	m.lines = lines
+	m.lines, m.commentsAt = lines, commentsAt
 	m.scroll(0)
 }
 
@@ -417,18 +490,142 @@ func (m Model) descriptionLines(body string) []string {
 	if strings.TrimSpace(body) == "" {
 		return []string{style.Dim("  No description provided.")}
 	}
+	return []string{m.markdown(body, 0)}
+}
+
+// commentLines renders the conversation and an overview of the inline
+// threads.
+func (m Model) commentLines() []string {
+	var out []string
+	if !m.commentsOff {
+		title := "Conversation"
+		if len(m.comments) > 0 {
+			title += fmt.Sprintf(" (%d)", len(m.comments))
+		}
+		out = append(out, "", sectionStyle.Render(title))
+		switch {
+		case m.commentsBusy:
+			out = append(out, style.Dim("  Loading…"))
+		case m.commentsErr != nil:
+			out = append(out, redStyle.Render("  Could not load comments: "+m.commentsErr.Error()))
+		case len(m.comments) == 0:
+			out = append(out, style.Dim("  No comments yet."))
+		}
+		for i, c := range m.comments {
+			if i > 0 {
+				out = append(out, "")
+			}
+			out = append(out, m.commentHeader(c))
+			if strings.TrimSpace(c.Body) != "" {
+				out = append(out, m.markdown(c.Body, 2))
+			}
+		}
+	}
+
+	unresolved := 0
+	for _, t := range m.threads {
+		if !t.Resolved {
+			unresolved++
+		}
+	}
+	title := "Inline comments"
+	if len(m.threads) > 0 {
+		title += fmt.Sprintf(" (%d", len(m.threads))
+		if unresolved > 0 {
+			title += fmt.Sprintf(", %d unresolved", unresolved)
+		}
+		title += ")"
+	}
+	out = append(out, "", sectionStyle.Render(title))
+	switch {
+	case m.threadsBusy:
+		return append(out, style.Dim("  Loading…"))
+	case m.threadsErr != nil:
+		return append(out, redStyle.Render("  Could not load inline comments: "+m.threadsErr.Error()))
+	case len(m.threads) == 0:
+		return append(out, style.Dim("  None on the diff."))
+	}
+	for _, t := range m.threads {
+		out = append(out, m.threadLine(t))
+	}
+	return append(out, style.Dim("  d opens the diff, where you can read them in place, reply (r) and resolve (x)"))
+}
+
+func (m Model) commentHeader(c forge.Comment) string {
+	h := "  " + boldStyle.Render("@"+c.Author)
+	if !c.CreatedAt.IsZero() {
+		h += style.Dim(" · " + ago(m.opts.Now(), c.CreatedAt))
+	}
+	if c.Review != "" {
+		icon, sty, label := reviewIcon(c.Review)
+		if c.Review == forge.ReviewCommented {
+			label = "reviewed"
+		}
+		h += style.Dim(" · ") + sty.Render(icon+" "+label)
+	}
+	return h
+}
+
+// threadLine is one inline thread: where, who, the start of the first
+// comment, and how many replies.
+func (m Model) threadLine(t forge.Thread) string {
+	loc := t.Path
+	if t.Line > 0 {
+		loc += fmt.Sprintf(":%d", t.Line)
+	}
+	var first forge.Comment
+	if len(t.Comments) > 0 {
+		first = t.Comments[0]
+	}
+	text, _, _ := strings.Cut(strings.TrimSpace(first.Body), "\n")
+	var tags []string
+	if n := len(t.Comments) - 1; n == 1 {
+		tags = append(tags, "1 reply")
+	} else if n > 1 {
+		tags = append(tags, fmt.Sprintf("%d replies", n))
+	}
+	if t.Outdated() {
+		tags = append(tags, "outdated")
+	}
+	icon, iconSty := "●", yellowStyle
+	if t.Resolved {
+		icon, iconSty = "✓", greenStyle
+		tags = append(tags, "resolved")
+	}
+	line := fmt.Sprintf("  %s %s  %s %s", iconSty.Render(icon), refStyle.Render(loc), boldStyle.Render("@"+first.Author), text)
+	if len(tags) > 0 {
+		line += style.Dim(" · " + strings.Join(tags, " · "))
+	}
+	line = ansi.Truncate(line, max(20, m.width), "…")
+	if t.Resolved {
+		return style.Dim(ansi.Strip(line))
+	}
+	return line
+}
+
+// markdown renders body for the terminal, indented by indent more than
+// glamour's own margin. On failure it returns the raw text.
+func (m Model) markdown(body string, indent int) string {
 	glamourStyle := "light"
 	if m.dark {
 		glamourStyle = "dark"
 	}
-	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle(glamourStyle), glamour.WithWordWrap(max(20, m.width-4)))
+	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle(glamourStyle), glamour.WithWordWrap(max(20, m.width-4-indent)))
+	out := body
 	if err == nil {
-		if out, err := r.Render(body); err == nil {
-			return []string{strings.Trim(out, "\n")}
+		if rendered, err := r.Render(body); err == nil {
+			out = strings.Trim(rendered, "\n")
 		}
 	}
-	// Fall back to the raw text if rendering fails.
-	return []string{body}
+	if indent == 0 {
+		return out
+	}
+	pad := strings.Repeat(" ", indent)
+	lines := strings.Split(out, "\n")
+	for i, l := range lines {
+		lines[i] = pad + l
+	}
+	return strings.Join(lines, "\n")
 }
 
 // View renders the detail view.
@@ -450,7 +647,7 @@ func (m Model) View() string {
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "d/enter files changed · a ask agent · A resume · c all checks · q back · j/k scroll · o open in browser · r reload"
+	footer := "d/enter files changed · m comments · a ask agent · A resume · c all checks · q back · j/k scroll · o open in browser · r reload"
 	if len(m.lines) > rows {
 		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
 	}
