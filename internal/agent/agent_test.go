@@ -123,17 +123,37 @@ func TestHeadless(t *testing.T) {
 
 func TestInlinePrompts(t *testing.T) {
 	c := &forge.Change{ChangeSummary: forge.ChangeSummary{Ref: forge.ChangeRef{Repo: "o/r", Number: 1}, Title: "T"}}
-	p := InlinePrompt(c, "base", "a.go, line 3", "")
+	p := InlinePrompt(c, "base", "a.go, line 3", "", nil)
 	if !strings.Contains(p, "My question: What does this change do") || !strings.Contains(p, "shown inline") {
 		t.Errorf("inline prompt:\n%s", p)
 	}
-	f := FollowUpPrompt("b.go, line 9", "why?", true)
+	f := FollowUpPrompt("b.go, line 9", "why?", true, nil)
 	for _, want := range []string{"Another question", "moved to a newer commit", "looking at b.go, line 9", "My question: why?", "shown inline"} {
 		if !strings.Contains(f, want) {
 			t.Errorf("follow-up missing %q:\n%s", want, f)
 		}
 	}
-	if strings.Contains(FollowUpPrompt("", "q", false), "moved") {
+	if strings.Contains(FollowUpPrompt("", "q", false, nil), "moved") {
 		t.Error("unmoved follow-up mentions a move")
+	}
+}
+
+func TestPromptsRecapTheConversation(t *testing.T) {
+	c := &forge.Change{ChangeSummary: forge.ChangeSummary{Ref: forge.ChangeRef{Repo: "o/r", Number: 1}, Title: "T"}}
+	earlier := []Turn{{Question: "why a lock?", Answer: "It guards the cache."}}
+	p := InlinePrompt(c, "base", "a.go, line 3", "is it held too long?", earlier)
+	f := FollowUpPrompt("a.go, line 3", "is it held too long?", false, earlier)
+	for _, s := range []string{p, f} {
+		for _, want := range []string{"Earlier in this conversation", "I asked: why a lock?", "You answered: It guards the cache.", "My question: is it held too long?"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("missing %q:\n%s", want, s)
+			}
+		}
+		if strings.Index(s, "Earlier") > strings.Index(s, "My question") {
+			t.Errorf("recap should come before the question:\n%s", s)
+		}
+	}
+	if !strings.Contains(InlinePrompt(c, "base", "", "", earlier), "Explain this part") {
+		t.Error("an empty follow-up should ask to explain, not summarize the change")
 	}
 }

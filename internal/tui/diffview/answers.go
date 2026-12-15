@@ -27,10 +27,14 @@ func (m *Model) loadAnswers() {
 		return
 	}
 	m.answers = m.opts.Answers.Load(m.opts.Summary.Ref)
+	m.convos = state.Threads(m.answers)
 }
 
-// answerAnchors indexes a file's answers by the line they're on; the rest
-// of its answers (line not in the diff) are unplaced.
+// convoAnswer is a conversation's first answer, which says where it goes.
+func (m Model) convoAnswer(ci int) state.Answer { return m.answers[m.convos[ci][0]] }
+
+// answerAnchors indexes a file's conversations by the line they're on; the
+// rest of its conversations (line not in the diff) are unplaced.
 func (m Model) answerAnchors(fi int) (at map[anchor][]int, unplaced []int) {
 	f := m.files[fi]
 	at = map[anchor][]int{}
@@ -42,22 +46,22 @@ func (m Model) answerAnchors(fi int) (at map[anchor][]int, unplaced []int) {
 			}
 		}
 	}
-	for i, a := range m.answers {
-		p := a.Position
+	for ci := range m.convos {
+		p := m.convoAnswer(ci).Position
 		if p == nil || (p.Path != f.NewPath && p.Path != f.OldPath) {
 			continue
 		}
 		if k := (anchor{p.Side, p.Line}); visible[k] {
-			at[k] = append(at[k], i)
+			at[k] = append(at[k], ci)
 		} else {
-			unplaced = append(unplaced, i)
+			unplaced = append(unplaced, ci)
 		}
 	}
 	return at, unplaced
 }
 
-// topAnswers are answers drawn above the diff: about the whole change, or
-// about a file that isn't in it or is collapsed.
+// topAnswers are conversations drawn above the diff: about the whole
+// change, or about a file that isn't in it or is collapsed.
 func (m Model) topAnswers() []int {
 	shown := map[string]bool{}
 	for fi, f := range m.files {
@@ -66,37 +70,52 @@ func (m Model) topAnswers() []int {
 		}
 	}
 	var out []int
-	for i, a := range m.answers {
-		if a.Position == nil || !shown[a.Position.Path] {
-			out = append(out, i)
+	for ci := range m.convos {
+		if p := m.convoAnswer(ci).Position; p == nil || !shown[p.Path] {
+			out = append(out, ci)
 		}
 	}
 	return out
 }
 
-func (m *Model) appendAnswer(fi, ai int) {
-	for _, text := range m.answerLines(ai) {
-		m.rows = append(m.rows, row{kind: rowAnswer, file: fi, answer: ai, text: text})
+// appendAnswer adds conversation ci's rows: its first answer, then each
+// follow-up below it like a chat.
+func (m *Model) appendAnswer(fi, ci int) {
+	for _, ai := range m.convos[ci] {
+		for _, text := range m.answerLines(ai) {
+			m.rows = append(m.rows, row{kind: rowAnswer, file: fi, answer: ai, text: text})
+		}
 	}
 }
 
 func (m Model) answerLines(ai int) []string {
 	a := m.answers[ai]
 	w := max(20, m.diffWidth()-threadIndent-3)
-	head := "🤖 " + a.Agent
-	if !a.AskedAt.IsZero() {
-		head += " · " + shortAgo(m.opts.Now().Sub(a.AskedAt))
+	var out []string
+	if a.Parent == "" {
+		head := "🤖 " + a.Agent
+		if !a.AskedAt.IsZero() {
+			head += " · " + shortAgo(m.opts.Now().Sub(a.AskedAt))
+		}
+		if a.Position == nil && a.Focus == "" {
+			head += " · about the whole change"
+		} else if a.Position != nil {
+			head += " · " + describe(a.Position)
+		}
+		if m.olderCommit(a) {
+			head += " · on an older commit"
+		}
+		out = append(out, head+" · a follow up · D dismiss")
+	} else {
+		sep := "── follow-up"
+		if !a.AskedAt.IsZero() {
+			sep += " · " + shortAgo(m.opts.Now().Sub(a.AskedAt))
+		}
+		if m.olderCommit(a) {
+			sep += " · on an older commit"
+		}
+		out = append(out, "", sep)
 	}
-	if a.Position == nil && a.Focus == "" {
-		head += " · about the whole change"
-	} else if a.Position != nil {
-		head += " · " + describe(a.Position)
-	}
-	if m.opts.Change != nil && a.HeadSHA != "" && a.HeadSHA != m.opts.Change.HeadSHA {
-		head += " · on an older commit"
-	}
-	head += " · D dismiss"
-	out := []string{head}
 	q := a.Question
 	if q == "" {
 		q = "(explain this)"
@@ -114,6 +133,10 @@ func (m Model) answerLines(ai int) []string {
 	return out
 }
 
+func (m Model) olderCommit(a state.Answer) bool {
+	return m.opts.Change != nil && a.HeadSHA != "" && a.HeadSHA != m.opts.Change.HeadSHA
+}
+
 func (m Model) renderAnswerRow(r row, w int, selected bool) string {
 	plain := strings.Repeat(" ", threadIndent) + "┃ " + r.text
 	if selected {
@@ -124,6 +147,8 @@ func (m Model) renderAnswerRow(r row, w int, selected bool) string {
 	switch {
 	case strings.HasPrefix(text, "🤖"):
 		text = answerStyle.Bold(true).Render(text)
+	case strings.HasPrefix(text, "── follow-up"):
+		text = answerStyle.Render(text)
 	case strings.HasPrefix(text, "Q: "):
 		text = boldStyle.Render(text)
 	case a.Pending && strings.HasPrefix(text, "thinking"):
@@ -134,15 +159,15 @@ func (m Model) renderAnswerRow(r row, w int, selected bool) string {
 	return ansi.Truncate(strings.Repeat(" ", threadIndent)+answerStyle.Render("┃ ")+text, w, "…")
 }
 
-// dismissAnswer deletes the answer under the cursor.
+// dismissAnswer deletes the conversation under the cursor.
 func (m *Model) dismissAnswer() tea.Cmd {
 	r := m.rows[m.cursor]
-	id := m.answers[r.answer].ID
+	id := state.ThreadID(m.answers[r.answer])
 	ref := m.opts.Summary.Ref
 	if err := m.opts.Answers.Update(ref, func(as []state.Answer) []state.Answer {
 		out := as[:0]
 		for _, a := range as {
-			if a.ID != id {
+			if state.ThreadID(a) != id {
 				out = append(out, a)
 			}
 		}
@@ -157,8 +182,24 @@ func (m *Model) dismissAnswer() tea.Cmd {
 
 // agentRequest is the question for `a` (inline) or `A` (interactive): about
 // the selection or line under the cursor, else the file, else the change.
+//
+// On an answer, `a` follows up on its conversation, and the reply joins it.
 func (m Model) agentRequest(interactive bool) agent.Request {
 	req := agent.Request{Summary: m.opts.Summary, Change: m.opts.Change, Interactive: interactive}
+	if m.cursor < len(m.rows) && m.rows[m.cursor].kind == rowAnswer {
+		a := m.answers[m.rows[m.cursor].answer]
+		id := state.ThreadID(a)
+		for _, b := range m.answers {
+			if b.ID == id {
+				a = b // the first answer, which has the position
+			}
+		}
+		req.Position, req.Focus = a.Position, a.Focus
+		if !interactive {
+			req.Thread = id
+		}
+		return req
+	}
 	if rows, err := m.selectedRows(); err == nil {
 		pos := m.rangePosition(rows)
 		req.Position = pos

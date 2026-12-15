@@ -201,3 +201,54 @@ func TestAskAgentEscCancelsAndMissingAgentExplains(t *testing.T) {
 		t.Errorf("missing agent not explained:\n%s", out)
 	}
 }
+
+func TestFollowUpJoinsTheConversation(t *testing.T) {
+	h := &agentHarness{answers: &state.Answers{Dir: t.TempDir()}, answer: "Yes, three tries."}
+	m := agentModel(t, h)
+	ref := forge.ChangeRef{Account: "work", Repo: "o/r", Number: 12}
+	pos := &forge.Position{Path: "x.go", Side: forge.SideNew, Line: 4}
+	_ = h.answers.Update(ref, func([]state.Answer) []state.Answer {
+		return []state.Answer{
+			{ID: "t1", Agent: "opencode", Question: "why the retry?", Text: "The API is flaky.", Position: pos, Focus: "x.go, line 4"},
+			{ID: "o1", Agent: "opencode", Question: "something else", Text: "Unrelated."},
+		}
+	})
+	followUp := func(question string) string {
+		t.Helper()
+		req := agent.Request{Summary: forge.ChangeSummary{Ref: ref}, Position: pos, Focus: "x.go, line 4", Thread: "t1"}
+		tm, cmd := m.Update(req)
+		m = drive(tm.(Model), cmd)
+		if m.ask == nil || !strings.Contains(m.ask.input.Prompt, "Follow up with opencode") {
+			t.Fatalf("prompt = %+v", m.ask)
+		}
+		m = typeText(m, question)
+		tm, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = drive(tm.(Model), cmd)
+		c := h.headless[len(h.headless)-1]
+		if !strings.Contains(strings.Join(c.Args, " "), "run --continue") {
+			t.Errorf("args = %q", c.Args)
+		}
+		return c.Args[len(c.Args)-1]
+	}
+
+	// The session last discussed something else, so the thread is recapped.
+	p := followUp("is it bounded?")
+	for _, want := range []string{"I asked: why the retry?", "You answered: The API is flaky.", "My question: is it bounded?"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q:\n%s", want, p)
+		}
+	}
+	got := h.answers.Load(ref)
+	if len(got) != 3 || got[2].Parent != "t1" || got[2].Position == nil || got[2].Position.Line != 4 || got[2].Text != "Yes, three tries." {
+		t.Fatalf("stored = %+v", got)
+	}
+
+	// Right after it, the session already has the thread in mind.
+	if p := followUp("how long between tries?"); strings.Contains(p, "I asked:") {
+		t.Errorf("needless recap:\n%s", p)
+	}
+	out := ansi.Strip(m.View().Content)
+	if !strings.Contains(out, "Agent answers (2)") || strings.Count(out, "── follow-up") != 2 {
+		t.Errorf("detail view:\n%s", out)
+	}
+}

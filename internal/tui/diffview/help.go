@@ -16,6 +16,8 @@ var helpSections = []struct {
 }{
 	{"Move", [][2]string{
 		{"j / k", "line down / up"},
+		{"20j / 5k", "20 lines down / 5 up (also :20j, :5k)"},
+		{":42", "go to line 42 of the file"},
 		{"ctrl+d / ctrl+u", "half page down / up"},
 		{"gg / G", "top / bottom"},
 		{"]f / [f", "next / previous file (skips collapsed)"},
@@ -50,7 +52,7 @@ var helpSections = []struct {
 		{"esc", "cancel"},
 	}},
 	{"Other", [][2]string{
-		{"a", "ask the agent about the line or selection; it answers inline"},
+		{"a", "ask the agent about the line or selection; it answers inline (on an answer: follow up)"},
 		{"A", "open the agent in the terminal (continues the conversation)"},
 		{"D", "dismiss the agent answer under the cursor"},
 		{"o", "open in browser"},

@@ -30,7 +30,13 @@ type Request struct {
 	// Interactive opens the agent in the terminal (continuing the inline
 	// conversation, if any) instead of answering inline.
 	Interactive bool
+	// Thread is the ID of the inline answer this question follows up on;
+	// the reply joins that conversation. Optional.
+	Thread string
 }
+
+// Turn is an earlier question and answer in an inline conversation.
+type Turn struct{ Question, Answer string }
 
 // AnswersChanged tells views that a change's inline answers changed.
 type AnswersChanged struct{ Ref forge.ChangeRef }
@@ -163,16 +169,47 @@ const inlineNote = "Your answer is shown inline in a terminal code review, next 
 
 // InlinePrompt is the first inline question about a change: the full
 // context, the question, and a request for a short answer.
-func InlinePrompt(c *forge.Change, baseRef, focus, question string) string {
+// earlier is the conversation so far when question is a follow-up.
+func InlinePrompt(c *forge.Change, baseRef, focus, question string, earlier []Turn) string {
 	if strings.TrimSpace(question) == "" {
 		question = "What does this change do, and does anything in it look risky?"
+		if len(earlier) > 0 {
+			question = followUpDefault
+		}
 	}
-	return Prompt(c, baseRef, focus, question) + "\n" + inlineNote + "\n"
+	return prompt(c, baseRef, focus, recap(earlier), question) + "\n" + inlineNote + "\n"
 }
 
-// FollowUpPrompt is a later inline question in the same conversation.
+const followUpDefault = "Explain this part of the change, and whether anything here looks wrong."
+
+// maxRecap caps each earlier answer quoted back to the agent.
+const maxRecap = 2000
+
+// recap restates earlier turns, for an agent that doesn't remember them.
+func recap(earlier []Turn) string {
+	if len(earlier) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Earlier in this conversation:\n")
+	for _, t := range earlier {
+		q, a := strings.TrimSpace(t.Question), strings.TrimSpace(t.Answer)
+		if q == "" {
+			q = "(explain this)"
+		}
+		if len(a) > maxRecap {
+			a = a[:maxRecap] + " […]"
+		}
+		fmt.Fprintf(&b, "\nI asked: %s\nYou answered: %s\n", q, a)
+	}
+	return b.String()
+}
+
+// FollowUpPrompt is a later inline question in the same agent session.
 // moved says the checkout was updated to a newer head since the last one.
-func FollowUpPrompt(focus, question string, moved bool) string {
+// earlier recaps the thread this question follows up on, when the session
+// has since moved on to other questions.
+func FollowUpPrompt(focus, question string, moved bool, earlier []Turn) string {
 	var b strings.Builder
 	b.WriteString("Another question about the same change.")
 	if moved {
@@ -183,7 +220,10 @@ func FollowUpPrompt(focus, question string, moved bool) string {
 		fmt.Fprintf(&b, "I'm looking at %s.\n", focus)
 	}
 	if strings.TrimSpace(question) == "" {
-		question = "Explain this part of the change, and whether anything here looks wrong."
+		question = followUpDefault
+	}
+	if len(earlier) > 0 {
+		b.WriteString("\n" + recap(earlier) + "\nA follow-up on that. ")
 	}
 	fmt.Fprintf(&b, "My question: %s\n\n%s\n", strings.TrimSpace(question), inlineNote)
 	return b.String()
@@ -195,6 +235,11 @@ const maxBody = 8000
 // Prompt is the agent's first message: what the change is, how to see it
 // in the checkout, what the user is looking at and their question.
 func Prompt(c *forge.Change, baseRef, focus, question string) string {
+	return prompt(c, baseRef, focus, "", question)
+}
+
+// prompt is Prompt with earlier conversation (recap) before the question.
+func prompt(c *forge.Change, baseRef, focus, recap, question string) string {
 	kind, noun := "pull request", "PR"
 	if c.Ref.Kind == config.GitLab {
 		kind, noun = "merge request", "MR"
@@ -223,6 +268,9 @@ func Prompt(c *forge.Change, baseRef, focus, question string) string {
 	}
 	b.WriteString("\nAnswer my questions about this change; read the diff and the surrounding code as needed. " +
 		"Don't edit files, commit or push unless I ask you to.\n")
+	if recap != "" {
+		b.WriteString("\n" + recap)
+	}
 	if q := strings.TrimSpace(question); q != "" {
 		fmt.Fprintf(&b, "\nMy question: %s\n", q)
 	} else {

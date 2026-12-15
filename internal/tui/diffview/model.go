@@ -110,6 +110,7 @@ type Model struct {
 
 	review    state.Pending  // local draft review
 	answers   []state.Answer // the agent's inline answers
+	convos    []state.Thread // answers grouped into conversations
 	draftsErr error          // drafts couldn't be read: commenting disabled
 	composer  *composer      // open comment editor, if any
 	submit    *submitDialog  // open submit dialog, if any
@@ -132,6 +133,8 @@ type Model struct {
 	split          bool   // side-by-side layout chosen (see splitActive)
 	wrap           bool   // long lines wrap onto continuation rows
 	prompting      bool   // typing a search in the footer
+	commanding     bool   // typing a : command in the footer
+	count          int    // vim-style count typed before a motion (20j)
 	input          string // search prompt text
 	query          string // active search; n/N step through its matches
 	pending        string // first key of a two-key binding (]f, za, gg…)
@@ -308,6 +311,9 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		if m.prompting {
 			return m.handleSearchInput(msg)
+		}
+		if m.commanding {
+			return m.handleCommandInput(msg)
 		}
 		if m.help {
 			m.help = false
@@ -681,10 +687,21 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if len(k) == 1 && k[0] >= '0' && k[0] <= '9' && (k != "0" || m.count > 0) {
+		m.addCount(k)
+		return m, nil
+	}
+	hadCount := m.count > 0
+	n := m.takeCount()
 	switch k {
 	case "]", "[", "z", "g":
 		m.pending = k
+	case ":":
+		m.commanding, m.input = true, ""
 	case "esc":
+		if hadCount {
+			return m, nil // esc cancels a count
+		}
 		if m.visual {
 			m.visual = false
 			return m, nil
@@ -707,9 +724,9 @@ func (m Model) handleKey(k string) (Model, tea.Cmd) {
 	case "/":
 		m.prompting, m.input = true, ""
 	case "j", "down":
-		m.move(1)
+		m.moveLines(n)
 	case "k", "up":
-		m.move(-1)
+		m.moveLines(-n)
 	case "ctrl+d", "pgdown", "space":
 		m.move(m.bodyRows() / 2)
 	case "ctrl+u", "pgup":
@@ -1011,6 +1028,10 @@ func (m Model) View() string {
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"
+	case m.commanding:
+		footer = ":" + m.input + "█"
+	case m.count > 0:
+		footer = fmt.Sprintf("%d  (j/k moves %d lines · esc cancels)", m.count, m.count)
 	case m.visual && m.status == "":
 		footer = "-- VISUAL -- j/k extend · c comment · C suggest · esc cancel"
 	case m.status != "":

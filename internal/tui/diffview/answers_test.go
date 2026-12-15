@@ -45,7 +45,7 @@ func TestAnswersRenderAtTheirLinesAndDismiss(t *testing.T) {
 	})
 	out := plain(m)
 	for _, want := range []string{
-		"🤖 claude · 2m ago · internal/cli/auth.go:11 (new) · D dismiss", "Q: why new()?", "It replaces old(), which leaked.",
+		"🤖 claude · 2m ago · internal/cli/auth.go:11 (new) · a follow up · D dismiss", "Q: why new()?", "It replaces old(), which leaked.",
 		"🤖 claude · 0m ago · about the whole change · on an older commit", "Q: (explain this)",
 		"Q: and y?", "thinking… keep reviewing",
 	} {
@@ -99,5 +99,52 @@ func TestAskRequestCarriesTheLine(t *testing.T) {
 	_, cmd = m.Update(key("A"))
 	if req := cmd().(agent.Request); !req.Interactive {
 		t.Error("A should be interactive")
+	}
+}
+
+func TestFollowUpsRenderAsAConversation(t *testing.T) {
+	pos := &forge.Position{Path: "internal/cli/auth.go", Side: forge.SideNew, Line: 11}
+	ref := forge.ChangeRef{Repo: "o/r", Number: 7}
+	m, store := loadWithAnswers(t, []state.Answer{
+		{ID: "a1", Agent: "claude", Question: "why new()?", Text: "It replaces old().", Position: pos, Focus: "auth.go, line 11", HeadSHA: "head", AskedAt: t0},
+		{ID: "b1", Agent: "claude", Question: "other", Text: "Other answer.", HeadSHA: "head", AskedAt: t0},
+		{ID: "a2", Parent: "a1", Agent: "claude", Question: "does old() still exist?", Text: "No, it was removed.", Position: pos, HeadSHA: "head", AskedAt: t0},
+		{ID: "a3", Parent: "a1", Agent: "claude", Question: "and callers?", Pending: true, Position: pos, AskedAt: t0},
+	})
+	out := plain(m)
+	order := []string{"+    new()", "Q: why new()?", "It replaces old().", "── follow-up", "Q: does old() still exist?", "No, it was removed.", "Q: and callers?", "thinking…"}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(out, want)
+		if i <= last {
+			t.Fatalf("%q out of order (or missing) in:\n%s", want, out)
+		}
+		last = i
+	}
+	if strings.Count(out, "🤖 claude") != 2 {
+		t.Errorf("want one header per conversation:\n%s", out)
+	}
+
+	// a on any part of the conversation follows up on it, at its line.
+	for i, r := range m.rows {
+		if r.kind == rowAnswer && m.answers[r.answer].ID == "a2" {
+			m.cursor = i
+			break
+		}
+	}
+	_, cmd := m.Update(key("a"))
+	req := cmd().(agent.Request)
+	if req.Thread != "a1" || req.Position == nil || req.Position.Line != 11 || req.Focus != "auth.go, line 11" {
+		t.Errorf("req = %+v", req)
+	}
+	if _, cmd = m.Update(key("A")); cmd().(agent.Request).Thread != "" {
+		t.Error("A opens the full session, not a thread")
+	}
+
+	// D dismisses the whole conversation.
+	m, cmd = m.Update(key("D"))
+	cmd()
+	if got := store.Load(ref); len(got) != 1 || got[0].ID != "b1" {
+		t.Errorf("stored = %+v", got)
 	}
 }

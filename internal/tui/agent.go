@@ -94,6 +94,10 @@ func (m *Model) startAsk(req agent.Request) tea.Cmd {
 	}
 	in.Prompt = "Ask " + ag.Name + " about " + about + ": "
 	in.Placeholder = "your question (enter alone: explain it)"
+	if req.Thread != "" && inline {
+		in.Prompt = "Follow up with " + ag.Name + ": "
+		in.Placeholder = "your follow-up question"
+	}
 	in.SetWidth(max(20, m.width-ansi.StringWidth(in.Prompt)-1))
 	m.ask = &asking{req: req, agent: ag, inline: inline, input: in}
 	return m.ask.input.Focus()
@@ -188,14 +192,22 @@ func (m *Model) askInline(req agent.Request, ag agent.Agent, question string) te
 	}
 	ref := req.Summary.Ref
 	prev := m.opts.Answers.Load(ref)
-	cont, lastHead := false, ""
+	cont, lastHead, lastThread := false, "", ""
+	var earlier []agent.Turn // the conversation this follows up on
 	for _, a := range prev {
-		if a.Agent == ag.Name && !a.Pending && a.Error == "" {
-			cont, lastHead = ag.CanResume(), a.HeadSHA
+		ok := !a.Pending && a.Error == ""
+		if a.Agent == ag.Name && ok {
+			cont, lastHead, lastThread = ag.CanResume(), a.HeadSHA, state.ThreadID(a)
+		}
+		if req.Thread != "" && state.ThreadID(a) == req.Thread && ok {
+			earlier = append(earlier, agent.Turn{Question: a.Question, Answer: a.Text})
 		}
 	}
+	if cont && lastThread == req.Thread {
+		earlier = nil // the session just had this conversation
+	}
 	ans := state.Answer{
-		ID: state.NewID(), Position: req.Position, Focus: req.Focus, Question: strings.TrimSpace(question),
+		ID: state.NewID(), Parent: req.Thread, Position: req.Position, Focus: req.Focus, Question: strings.TrimSpace(question),
 		Agent: ag.Name, Pending: true, AskedAt: m.now(),
 	}
 	if err := m.opts.Answers.Update(ref, func(as []state.Answer) []state.Answer { return append(as, ans) }); err != nil {
@@ -216,9 +228,9 @@ func (m *Model) askInline(req agent.Request, ag agent.Agent, question string) te
 		}
 		var prompt string
 		if cont {
-			prompt = agent.FollowUpPrompt(req.Focus, question, lastHead != "" && lastHead != c.change.HeadSHA)
+			prompt = agent.FollowUpPrompt(req.Focus, question, lastHead != "" && lastHead != c.change.HeadSHA, earlier)
 		} else {
-			prompt = agent.InlinePrompt(c.change, localdiff.BaseRef(ref), req.Focus, question)
+			prompt = agent.InlinePrompt(c.change, localdiff.BaseRef(ref), req.Focus, question, earlier)
 		}
 		cmd, err := ag.Headless(c.dir, prompt, cont)
 		if err != nil {

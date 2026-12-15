@@ -15,6 +15,9 @@ import (
 // reply, shown inline in the review.
 type Answer struct {
 	ID string `json:"id"`
+	// Parent is the ID of the first answer in the conversation this one
+	// follows up on; empty for a conversation's first question.
+	Parent string `json:"parent,omitempty"`
 	// Position anchors the answer to the line or selection it was asked
 	// about; nil for questions about the whole change.
 	Position *forge.Position `json:"position,omitempty"`
@@ -30,6 +33,37 @@ type Answer struct {
 	HeadSHA    string    `json:"head_sha,omitempty"`
 	AskedAt    time.Time `json:"asked_at"`
 	AnsweredAt time.Time `json:"answered_at,omitempty"`
+}
+
+// Thread is a conversation: the first answer and its follow-ups, oldest
+// first, as indexes into the answers they were grouped from.
+type Thread []int
+
+// Threads groups answers into conversations, in the order each started.
+// A follow-up whose first answer is gone starts its own.
+func Threads(as []Answer) []Thread {
+	root := map[string]int{} // answer ID → thread index
+	var out []Thread
+	for i, a := range as {
+		if t, ok := root[a.Parent]; ok && a.Parent != "" {
+			out[t] = append(out[t], i)
+			continue
+		}
+		root[a.ID] = len(out)
+		if a.Parent != "" {
+			root[a.Parent] = len(out)
+		}
+		out = append(out, Thread{i})
+	}
+	return out
+}
+
+// ThreadID is the ID follow-ups to a use as their Parent.
+func ThreadID(a Answer) string {
+	if a.Parent != "" {
+		return a.Parent
+	}
+	return a.ID
 }
 
 // Answers stores agent answers, one file per change.

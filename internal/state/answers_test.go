@@ -45,3 +45,27 @@ func TestAnswersUpdateAndRecover(t *testing.T) {
 		t.Errorf("after clearing = %+v", got)
 	}
 }
+
+func TestThreads(t *testing.T) {
+	as := []Answer{
+		{ID: "a"}, {ID: "b"}, {ID: "a2", Parent: "a"}, {ID: "x2", Parent: "x"}, {ID: "x3", Parent: "x"}, {ID: "a3", Parent: "a"},
+	}
+	got := Threads(as)
+	want := []Thread{{0, 2, 5}, {1}, {3, 4}} // x's first answer was dismissed
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for i := range want {
+		if len(got[i]) != len(want[i]) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for j := range want[i] {
+			if got[i][j] != want[i][j] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	}
+	if ThreadID(as[2]) != "a" || ThreadID(as[1]) != "b" {
+		t.Error("ThreadID")
+	}
+}

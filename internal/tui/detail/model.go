@@ -565,41 +565,52 @@ func (m Model) commentLines() []string {
 	return append(out, style.Dim("  d opens the diff, where you can read them in place, reply (r) and resolve (x)"))
 }
 
-// answerLines renders the agent's inline answers, newest last.
+// answerLines renders the agent's inline conversations, newest last, each
+// first answer followed by its follow-ups.
 func (m Model) answerLines() []string {
 	if len(m.answers) == 0 {
 		return nil
 	}
-	out := []string{"", sectionStyle.Render(fmt.Sprintf("Agent answers (%d)", len(m.answers)))}
-	for i, a := range m.answers {
-		if i > 0 {
+	convos := state.Threads(m.answers)
+	out := []string{"", sectionStyle.Render(fmt.Sprintf("Agent answers (%d)", len(convos)))}
+	for ci, c := range convos {
+		if ci > 0 {
 			out = append(out, "")
 		}
-		h := "  " + answerStyle.Bold(true).Render("🤖 "+a.Agent)
-		if !a.AskedAt.IsZero() {
-			h += style.Dim(" · " + ago(m.opts.Now(), a.AskedAt))
-		}
-		if a.Focus != "" {
-			h += style.Dim(" · " + a.Focus)
-		}
-		if m.change != nil && a.HeadSHA != "" && a.HeadSHA != m.change.HeadSHA {
-			h += style.Dim(" · on an older commit")
-		}
-		q := a.Question
-		if q == "" {
-			q = "(explain this)"
-		}
-		out = append(out, h, "  "+boldStyle.Render("Q: "+q))
-		switch {
-		case a.Pending:
-			out = append(out, answerStyle.Render("  thinking… the answer will appear here"))
-		case a.Error != "":
-			out = append(out, redStyle.Render("  ⚠ "+a.Error))
-		default:
-			out = append(out, m.markdown(a.Text, 2))
+		for _, ai := range c {
+			a := m.answers[ai]
+			var h string
+			if a.Parent == "" {
+				h = "  " + answerStyle.Bold(true).Render("🤖 "+a.Agent)
+			} else {
+				out = append(out, "")
+				h = "  " + answerStyle.Render("── follow-up")
+			}
+			if !a.AskedAt.IsZero() {
+				h += style.Dim(" · " + ago(m.opts.Now(), a.AskedAt))
+			}
+			if a.Focus != "" && a.Parent == "" {
+				h += style.Dim(" · " + a.Focus)
+			}
+			if m.change != nil && a.HeadSHA != "" && a.HeadSHA != m.change.HeadSHA {
+				h += style.Dim(" · on an older commit")
+			}
+			q := a.Question
+			if q == "" {
+				q = "(explain this)"
+			}
+			out = append(out, h, "  "+boldStyle.Render("Q: "+q))
+			switch {
+			case a.Pending:
+				out = append(out, answerStyle.Render("  thinking… the answer will appear here"))
+			case a.Error != "":
+				out = append(out, redStyle.Render("  ⚠ "+a.Error))
+			default:
+				out = append(out, m.markdown(a.Text, 2))
+			}
 		}
 	}
-	return append(out, style.Dim("  Dismiss answers with D on them in the diff (d)"))
+	return append(out, style.Dim("  In the diff (d), a on an answer follows up and D dismisses it"))
 }
 
 func (m Model) commentHeader(c forge.Comment) string {
