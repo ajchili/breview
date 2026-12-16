@@ -210,6 +210,9 @@ func (p *Provider) GetChange(ctx context.Context, ref forge.ChangeRef) (*forge.C
 	if n, err := strconv.Atoi(mr.ChangesCount); err == nil {
 		c.ChangedFiles = n // "1000+" for huge MRs stays unknown
 	}
+	if st, ok := p.diffStats(ctx, ref); ok {
+		c.Additions, c.Deletions, c.ChangedFiles = st.Additions, st.Deletions, st.FileCount
+	}
 	if mr.Author != nil {
 		c.Author = mr.Author.Username
 	}
@@ -654,4 +657,48 @@ func (p *Provider) ListComments(ctx context.Context, ref forge.ChangeRef) ([]for
 	}
 	forge.SortComments(out)
 	return out, nil
+}
+
+const diffStatsQuery = `query($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    mergeRequest(iid: $iid) {
+      diffStatsSummary { additions deletions fileCount }
+    }
+  }
+}`
+
+type diffStatsSummary struct {
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
+	FileCount int `json:"fileCount"`
+}
+
+// diffStats asks GraphQL for the MR's line counts, which the REST API
+// doesn't report. ok is false if they can't be had (old GitLab, a token
+// without API scope…): the counts then stay unknown, as before.
+func (p *Provider) diffStats(ctx context.Context, ref forge.ChangeRef) (diffStatsSummary, bool) {
+	var resp struct {
+		Data struct {
+			Project *struct {
+				MergeRequest *struct {
+					DiffStatsSummary *diffStatsSummary `json:"diffStatsSummary"`
+				} `json:"mergeRequest"`
+			} `json:"project"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	q := gl.GraphQLQuery{Query: diffStatsQuery, Variables: map[string]any{
+		"path": ref.Repo,
+		"iid":  strconv.FormatInt(ref.Number, 10),
+	}}
+	if _, err := p.client.GraphQL.Do(q, &resp, gl.WithContext(ctx)); err != nil || len(resp.Errors) > 0 {
+		return diffStatsSummary{}, false
+	}
+	pr := resp.Data.Project
+	if pr == nil || pr.MergeRequest == nil || pr.MergeRequest.DiffStatsSummary == nil {
+		return diffStatsSummary{}, false
+	}
+	return *pr.MergeRequest.DiffStatsSummary, true
 }

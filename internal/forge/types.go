@@ -47,7 +47,7 @@ type ChangeSummary struct {
 	// it up (ListReviewRequested doesn't set it).
 	MyReview *OwnReview `json:"my_review,omitempty"`
 	// Lines is the change's size; nil until the inbox looks it up, or if
-	// the forge doesn't report it (GitLab).
+	// the forge can't report it (e.g. GitLab without GraphQL access).
 	Lines *LineStats `json:"lines,omitempty"`
 }
 

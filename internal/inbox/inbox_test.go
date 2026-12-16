@@ -93,7 +93,7 @@ func TestLookupChangeReview(t *testing.T) {
 func TestLookupLines(t *testing.T) {
 	p := fakeProvider{name: "a", changes: map[int64]*forge.Change{
 		1: {Additions: 12, Deletions: 3},
-		2: {Additions: -1, Deletions: -1}, // GitLab: not reported
+		2: {Additions: -1, Deletions: -1}, // not reported by the forge
 	}}
 	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
 	ctx := context.Background()

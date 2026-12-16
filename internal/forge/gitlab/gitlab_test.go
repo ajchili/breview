@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,6 +103,12 @@ func TestGetChangeAndChecks(t *testing.T) {
 				{"system":true,"body":"approved this merge request","author":{"username":"erin"},"created_at":"2026-12-06T00:00:00Z"},
 				{"system":false,"body":"approved this merge request","author":{"username":"bob"},"created_at":"2026-12-06T00:00:00Z"},
 				{"system":true,"body":"requested changes","author":{"username":"bob"},"created_at":"2026-12-02T00:00:00Z"}]`)
+		case "/api/graphql":
+			body, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(body), `"path":"group/proj"`) || !strings.Contains(string(body), `"iid":"12"`) {
+				t.Errorf("graphql body = %s", body)
+			}
+			fmt.Fprint(w, `{"data":{"project":{"mergeRequest":{"diffStatsSummary":{"additions":120,"deletions":7,"fileCount":5}}}}}`)
 		case "/api/v4/projects/group%2Fproj/pipelines/99/jobs":
 			fmt.Fprint(w, `[{"name":"build","status":"success","stage":"build"},
 				{"name":"flaky","status":"failed","stage":"test","allow_failure":true},
@@ -123,7 +130,7 @@ func TestGetChangeAndChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.State != forge.StateMerged || c.StartSHA != "s1" || c.BaseSHA != "b1" || c.ChangedFiles != 4 || c.Additions != -1 || c.Author != "alice" {
+	if c.State != forge.StateMerged || c.StartSHA != "s1" || c.BaseSHA != "b1" || c.ChangedFiles != 5 || c.Additions != 120 || c.Deletions != 7 || c.Author != "alice" {
 		t.Errorf("change = %+v", c)
 	}
 	want := []forge.Reviewer{
@@ -437,5 +444,42 @@ func TestListAuthoredIncludesAssigned(t *testing.T) {
 	}
 	if len(got) != 3 || got[0].Ref.Number != 3 || got[2].Ref.Number != 1 {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestGetChangeWithoutGraphQLStats(t *testing.T) {
+	for name, graphql := range map[string]func(http.ResponseWriter){
+		"http error": func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) },
+		"graphql errors": func(w http.ResponseWriter) {
+			fmt.Fprint(w, `{"errors":[{"message":"Field 'diffStatsSummary' doesn't exist"}]}`)
+		},
+		"no such MR": func(w http.ResponseWriter) { fmt.Fprint(w, `{"data":{"project":null}}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.EscapedPath() {
+				case "/api/v4/projects/group%2Fproj/merge_requests/12":
+					fmt.Fprint(w, `{"iid":12,"changes_count":"1000+","diff_refs":{"head_sha":"h1"},"web_url":"https://gl/group/proj/-/merge_requests/12"}`)
+				case "/api/graphql":
+					graphql(w)
+				case "/api/v4/projects/group%2Fproj/merge_requests/12/approvals":
+					fmt.Fprint(w, `{}`)
+				default:
+					fmt.Fprint(w, `[]`)
+				}
+			}))
+			defer srv.Close()
+			p, err := New(config.Account{Name: "gl", Kind: config.GitLab, Host: "gl", APIURL: srv.URL + "/api/v4", Username: "me"}, "tok", srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := p.GetChange(context.Background(), forge.ChangeRef{Account: "gl", Kind: config.GitLab, Repo: "group/proj", Number: 12})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Additions != -1 || c.Deletions != -1 || c.ChangedFiles != -1 {
+				t.Errorf("want unknown counts, got +%d −%d in %d", c.Additions, c.Deletions, c.ChangedFiles)
+			}
+		})
 	}
 }
