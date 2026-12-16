@@ -406,3 +406,32 @@ func TestShebangScriptIsHighlighted(t *testing.T) {
 		t.Errorf("shebang script not highlighted:\n%q\nvs plain\n%q", script, plainText)
 	}
 }
+
+func TestFileJumpsTopAlignHeader(t *testing.T) {
+	long := func(path string) diff.File {
+		var b strings.Builder
+		b.WriteString("@@ -0,0 +1,30 @@\n")
+		for i := range 30 {
+			fmt.Fprintf(&b, "+line %d\n", i)
+		}
+		return file(path, diff.Added, b.String())
+	}
+	m := load(t, []diff.File{long("a.go"), long("b.go"), long("c.go"), file("d.go", diff.Added, "@@ -0,0 +1 @@\n+x\n")}, nil, 120, 20)
+	top := func(want string) {
+		t.Helper()
+		r := m.rows[m.cursor]
+		if r.kind != rowFile || m.files[r.file].Path() != want || m.offset != m.cursor {
+			t.Errorf("want %s's header at the top: cursor %d (%v %s), offset %d", want, m.cursor, r.kind, m.files[r.file].Path(), m.offset)
+		}
+	}
+	m = press(m, "]", "f")
+	top("b.go")
+	m = press(m, "]", "f")
+	top("c.go")
+	m = press(m, "j", "j", "[", "f") // inside c.go: back to b.go
+	top("b.go")
+	m = press(m, "]", "f", "]", "f") // d.go is short: the diff's end limits scrolling
+	if r := m.rows[m.cursor]; m.files[r.file].Path() != "d.go" || m.offset != max(0, len(m.rows)-m.bodyRows()) {
+		t.Errorf("last file: cursor %d offset %d rows %d", m.cursor, m.offset, len(m.rows))
+	}
+}

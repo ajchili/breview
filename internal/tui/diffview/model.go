@@ -859,22 +859,28 @@ func (m Model) currentFile() int {
 	return m.rows[m.cursor].file
 }
 
-// jumpFile moves to the next/previous file header, skipping collapsed files.
+// jumpFile moves to the next/previous file header, skipping collapsed
+// files, and scrolls it to the top of the view.
 func (m *Model) jumpFile(dir int) {
 	for i := m.cursor + dir; i >= 0 && i < len(m.rows); i += dir {
 		r := m.rows[i]
 		if r.kind == rowFile && !m.collapsed[r.file] && (dir > 0 || r.file != m.currentFile()) {
-			m.cursor = i
-			m.clamp()
+			m.toTop(i)
 			return
 		}
 	}
 	if dir < 0 { // already inside the first file: go to its header
 		if h := m.headerRow(m.currentFile()); h >= 0 {
-			m.cursor = h
-			m.clamp()
+			m.toTop(h)
 		}
 	}
+}
+
+// toTop puts the cursor on row i and scrolls it to the top of the view (as
+// far as the end of the diff allows).
+func (m *Model) toTop(i int) {
+	m.cursor, m.offset = i, i
+	m.clamp()
 }
 
 func (m *Model) jumpRow(dir int, kind rowKind) {
