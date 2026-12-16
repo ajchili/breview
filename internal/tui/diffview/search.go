@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Search covers file paths, diff lines and comments. `/` opens a prompt in the footer; enter jumps to the next match.
@@ -41,7 +42,7 @@ func (m Model) rowText(r row) string {
 		}
 		return strings.Join(parts, "\n")
 	case rowThread:
-		return r.text
+		return ansi.Strip(r.text)
 	}
 	return "" // hunk headers and notes aren't searched
 }
@@ -75,7 +76,7 @@ func (m Model) countMatches(match func(string) bool) int {
 		}
 	}
 	for _, r := range m.rows {
-		if r.kind == rowThread && match(r.text) {
+		if r.kind == rowThread && match(ansi.Strip(r.text)) {
 			n++
 		}
 	}

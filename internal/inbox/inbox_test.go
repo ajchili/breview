@@ -68,25 +68,54 @@ func TestFetchIsolatesFailures(t *testing.T) {
 	}
 }
 
-func TestLookupOwnReview(t *testing.T) {
+func TestLookupChangeReview(t *testing.T) {
 	p := fakeProvider{name: "a", user: "me", changes: map[int64]*forge.Change{
 		1: {Reviewers: []forge.Reviewer{{Name: "me", State: forge.ReviewApproved, Outdated: true}}},
 		2: {Reviewers: []forge.Reviewer{{Name: "bob", State: forge.ReviewApproved}}},
 	}}
 	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
 	ctx := context.Background()
-	if r, err := LookupOwnReview(ctx, p, ref(1), false); err != nil || *r != (forge.OwnReview{State: forge.ReviewApproved, Outdated: true}) {
+	if r, err := LookupChange(ctx, p, ref(1), false); err != nil || *r.Review != (forge.OwnReview{State: forge.ReviewApproved, Outdated: true}) {
 		t.Errorf("1 = %+v, %v", r, err)
 	}
-	if r, err := LookupOwnReview(ctx, p, ref(2), false); err != nil || r.State != forge.ReviewPending {
+	if r, err := LookupChange(ctx, p, ref(2), false); err != nil || r.Review.State != forge.ReviewPending {
 		t.Errorf("2 = %+v, %v", r, err)
 	}
-	if _, err := LookupOwnReview(ctx, p, ref(3), false); err == nil {
+	if _, err := LookupChange(ctx, p, ref(3), false); err == nil {
 		t.Error("want error")
 	}
 	p.user = ""
-	if r, err := LookupOwnReview(ctx, p, ref(1), false); r != nil || err != nil {
+	if r, err := LookupChange(ctx, p, ref(1), false); r.Review != nil || err != nil {
 		t.Errorf("no username = %+v, %v", r, err)
+	}
+}
+
+func TestLookupLines(t *testing.T) {
+	p := fakeProvider{name: "a", changes: map[int64]*forge.Change{
+		1: {Additions: 12, Deletions: 3},
+		2: {Additions: -1, Deletions: -1}, // GitLab: not reported
+	}}
+	ref := func(n int64) forge.ChangeRef { return forge.ChangeRef{Account: "a", Number: n} }
+	ctx := context.Background()
+	if r, err := LookupChange(ctx, p, ref(1), false); err != nil || r.Lines == nil || *r.Lines != (forge.LineStats{Additions: 12, Deletions: 3}) {
+		t.Errorf("1 = %+v, %v", r, err)
+	}
+	if r, err := LookupChange(ctx, p, ref(2), false); err != nil || r.Lines != nil {
+		t.Errorf("2 = %+v, %v", r, err)
+	}
+}
+
+func TestWithLookupAndMergeKeepLines(t *testing.T) {
+	orig := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
+	ref := orig.Results[0].Items[0].Ref
+	lines := &forge.LineStats{Additions: 5, Deletions: 1}
+	got := orig.WithLookup(ref, Lookup{Lines: lines})
+	if got.Results[0].Items[0].Lines != lines || orig.Results[0].Items[0].Lines != nil {
+		t.Fatalf("got %+v, orig %+v", got.Results[0].Items[0], orig.Results[0].Items[0])
+	}
+	next := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
+	if m := Merge(got, next).Results[0].Items[0]; m.Lines != lines {
+		t.Errorf("lines not carried: %+v", m)
 	}
 }
 
@@ -128,15 +157,15 @@ func TestLookupOthersReview(t *testing.T) {
 		2: {State: forge.ReviewChangesRequested, Outdated: true},
 		3: {State: forge.ReviewPending},
 	} {
-		if r, err := LookupOwnReview(ctx, p, ref(n), true); err != nil || *r != want {
+		if r, err := LookupChange(ctx, p, ref(n), true); err != nil || *r.Review != want {
 			t.Errorf("%d = %+v, %v; want %+v", n, r, err, want)
 		}
 	}
 }
 
-func TestWithOwnReviewUpdatesAuthored(t *testing.T) {
+func TestWithLookupUpdatesAuthored(t *testing.T) {
 	orig := Snapshot{Results: []AccountResult{{Account: "a", Authored: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
-	got := orig.WithOwnReview(orig.Results[0].Authored[0].Ref, &forge.OwnReview{State: forge.ReviewApproved})
+	got := orig.WithLookup(orig.Results[0].Authored[0].Ref, Lookup{Review: &forge.OwnReview{State: forge.ReviewApproved}})
 	if got.Results[0].Authored[0].MyReview == nil || orig.Results[0].Authored[0].MyReview != nil {
 		t.Errorf("got %+v", got.Results[0].Authored[0])
 	}
@@ -155,10 +184,10 @@ func TestMergeKeepsAuthoredOnError(t *testing.T) {
 	}
 }
 
-func TestWithOwnReviewCopies(t *testing.T) {
+func TestWithLookupCopies(t *testing.T) {
 	orig := Snapshot{Results: []AccountResult{{Account: "a", Items: []forge.ChangeSummary{item("a", "o/r", 1, 0)}}}}
 	ref := orig.Results[0].Items[0].Ref
-	got := orig.WithOwnReview(ref, &forge.OwnReview{State: forge.ReviewApproved})
+	got := orig.WithLookup(ref, Lookup{Review: &forge.OwnReview{State: forge.ReviewApproved}})
 	if got.Results[0].Items[0].MyReview == nil || orig.Results[0].Items[0].MyReview != nil {
 		t.Errorf("got %+v, orig %+v", got.Results[0].Items[0], orig.Results[0].Items[0])
 	}

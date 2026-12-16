@@ -65,38 +65,55 @@ func Fetch(ctx context.Context, provs []forge.Provider, now func() time.Time) Sn
 	return Snapshot{Results: results}
 }
 
-// LookupOwnReview fetches the review state shown beside a change: for one
-// awaiting the user's review, their own review (the review-requested
-// lists don't say whether they already reviewed: GitLab keeps approved MRs
-// in the list, and GitHub and Gitea keep PRs requested from the user's
-// team); for the user's own change (authored), how others reviewed it. It
-// returns nil when the account's username isn't known.
-func LookupOwnReview(ctx context.Context, p forge.Provider, ref forge.ChangeRef, authored bool) (*forge.OwnReview, error) {
-	me := p.Account().Username
-	if me == "" {
-		return nil, nil
-	}
-	c, err := p.GetChange(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	r := forge.OwnReviewOf(c.Reviewers, me)
-	if authored {
-		r = forge.OthersReviewOf(c.Reviewers, me)
-	}
-	return &r, nil
+// Lookup is what the inbox learns about a change beyond what the lists
+// say. Either field may be nil (unknown).
+type Lookup struct {
+	Review *forge.OwnReview
+	Lines  *forge.LineStats
 }
 
-// WithOwnReview returns a copy of s with the user's review recorded on ref.
-// s itself is left alone: it may be being saved concurrently.
-func (s Snapshot) WithOwnReview(ref forge.ChangeRef, r *forge.OwnReview) Snapshot {
+// LookupChange fetches what's shown beside a change: its size (the lists
+// don't include it) and the review state. For a change awaiting the user's
+// review, that's their own review (the review-requested lists don't say
+// whether they already reviewed: GitLab keeps approved MRs in the list, and
+// GitHub and Gitea keep PRs requested from the user's team); for the user's
+// own change (authored), how others reviewed it. Review is nil when the
+// account's username isn't known; Lines when the forge doesn't report them.
+func LookupChange(ctx context.Context, p forge.Provider, ref forge.ChangeRef, authored bool) (Lookup, error) {
+	c, err := p.GetChange(ctx, ref)
+	if err != nil {
+		return Lookup{}, err
+	}
+	var out Lookup
+	if c.Additions >= 0 && c.Deletions >= 0 {
+		out.Lines = &forge.LineStats{Additions: c.Additions, Deletions: c.Deletions}
+	}
+	if me := p.Account().Username; me != "" {
+		r := forge.OwnReviewOf(c.Reviewers, me)
+		if authored {
+			r = forge.OthersReviewOf(c.Reviewers, me)
+		}
+		out.Review = &r
+	}
+	return out, nil
+}
+
+// WithLookup returns a copy of s with what was looked up recorded on ref
+// (nil fields leave the old values). s itself is left alone: it may be
+// being saved concurrently.
+func (s Snapshot) WithLookup(ref forge.ChangeRef, l Lookup) Snapshot {
 	set := func(items []forge.ChangeSummary) []forge.ChangeSummary {
 		j := slices.IndexFunc(items, func(it forge.ChangeSummary) bool { return it.Ref == ref })
 		if j < 0 {
 			return items
 		}
 		items = slices.Clone(items)
-		items[j].MyReview = r
+		if l.Review != nil {
+			items[j].MyReview = l.Review
+		}
+		if l.Lines != nil {
+			items[j].Lines = l.Lines
+		}
 		return items
 	}
 	out := Snapshot{Results: slices.Clone(s.Results)}
@@ -124,15 +141,19 @@ func Merge(prev, next Snapshot) Snapshot {
 		case r.Err != "":
 			r.Items, r.Authored, r.FetchedAt = o.Items, o.Authored, o.FetchedAt
 		default:
-			// Keep known reviews until they're looked up again.
-			known := map[forge.ChangeRef]*forge.OwnReview{}
+			// Keep known reviews and sizes until they're looked up again.
+			known := map[forge.ChangeRef]forge.ChangeSummary{}
 			for _, it := range append(slices.Clone(o.Items), o.Authored...) {
-				known[it.Ref] = it.MyReview
+				known[it.Ref] = it
 			}
 			for _, items := range [][]forge.ChangeSummary{r.Items, r.Authored} {
 				for j := range items {
+					k := known[items[j].Ref]
 					if items[j].MyReview == nil {
-						items[j].MyReview = known[items[j].Ref]
+						items[j].MyReview = k.MyReview
+					}
+					if items[j].Lines == nil {
+						items[j].Lines = k.Lines
 					}
 				}
 			}

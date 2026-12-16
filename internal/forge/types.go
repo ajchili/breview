@@ -46,6 +46,15 @@ type ChangeSummary struct {
 	// MyReview is the account user's own review; nil until the inbox looks
 	// it up (ListReviewRequested doesn't set it).
 	MyReview *OwnReview `json:"my_review,omitempty"`
+	// Lines is the change's size; nil until the inbox looks it up, or if
+	// the forge doesn't report it (GitLab).
+	Lines *LineStats `json:"lines,omitempty"`
+}
+
+// LineStats counts a change's added and deleted lines.
+type LineStats struct {
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
 }
 
 // Provider is the per-account interface to a forge. It grows with each

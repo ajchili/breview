@@ -108,12 +108,12 @@ func TestLooksUpReviewsAfterRefresh(t *testing.T) {
 	m := New(Options{
 		Fetch: func(context.Context) data.Snapshot { return fresh },
 		Now:   func() time.Time { return t0 },
-		LookupReview: func(_ context.Context, ref forge.ChangeRef, _ bool) (*forge.OwnReview, error) {
+		Lookup: func(_ context.Context, ref forge.ChangeRef, _ bool) (data.Lookup, error) {
 			<-block
 			if ref.Number == 2 {
-				return nil, errors.New("boom")
+				return data.Lookup{}, errors.New("boom")
 			}
-			return own(forge.ReviewApproved, true), nil
+			return data.Lookup{Review: own(forge.ReviewApproved, true)}, nil
 		},
 	})
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
@@ -127,13 +127,13 @@ func TestLooksUpReviewsAfterRefresh(t *testing.T) {
 	}
 	close(block)
 	m, _ = send(t, m,
-		reviewMsg{gen: m.gen, ref: fresh.Results[0].Items[0].Ref, review: own(forge.ReviewApproved, true)},
-		reviewMsg{gen: m.gen - 1, ref: fresh.Results[0].Items[1].Ref, review: own(forge.ReviewApproved, false)}, // stale
+		lookupMsg{gen: m.gen, ref: fresh.Results[0].Items[0].Ref, res: data.Lookup{Review: own(forge.ReviewApproved, true)}},
+		lookupMsg{gen: m.gen - 1, ref: fresh.Results[0].Items[1].Ref, res: data.Lookup{Review: own(forge.ReviewApproved, false)}}, // stale
 	)
 	if out := plain(m); !strings.Contains(out, "✓↻ Change o/a") || !strings.Contains(out, "checking reviews 1/2") {
 		t.Errorf("after first lookup:\n%s", out)
 	}
-	m, _ = send(t, m, reviewMsg{gen: m.gen, ref: fresh.Results[0].Items[1].Ref, err: errors.New("boom")})
+	m, _ = send(t, m, lookupMsg{gen: m.gen, ref: fresh.Results[0].Items[1].Ref, err: errors.New("boom")})
 	out = plain(m)
 	if !strings.Contains(out, "?  Change o/b") || strings.Contains(out, "checking reviews") {
 		t.Errorf("after failed lookup:\n%s", out)
@@ -297,11 +297,11 @@ func TestMineTab(t *testing.T) {
 		Initial: snap,
 		Fetch:   func(context.Context) data.Snapshot { return snap },
 		Now:     func() time.Time { return t0 },
-		LookupReview: func(_ context.Context, ref forge.ChangeRef, a bool) (*forge.OwnReview, error) {
+		Lookup: func(_ context.Context, ref forge.ChangeRef, a bool) (data.Lookup, error) {
 			if a {
 				authored = append(authored, ref.Number)
 			}
-			return own(forge.ReviewApproved, false), nil
+			return data.Lookup{Review: own(forge.ReviewApproved, false)}, nil
 		},
 	})
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
@@ -359,5 +359,41 @@ func TestShowsUpdateNotice(t *testing.T) {
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20}, updateMsg{m.opts.CheckUpdate(context.Background())})
 	if out := plain(m); !strings.Contains(out, "⬆ Updated breview v1.3.0 → v1.4.0") {
 		t.Errorf("notice missing:\n%s", out)
+	}
+}
+
+func TestLineCounts(t *testing.T) {
+	a := change("work", "o/a", 1, time.Hour)
+	a.Lines = &forge.LineStats{Additions: 1234, Deletions: 5}
+	b := change("work", "o/b", 2, 2*time.Hour)
+	b.Lines = &forge.LineStats{Additions: 7, Deletions: 89}
+	c := change("work", "o/c", 3, 3*time.Hour) // not looked up yet
+	m := newModel(snapshot(a, b, c), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
+	out := plain(m)
+	// Additions right-aligned, deletions left-aligned, unknown blank.
+	for _, want := range []string{"+1234 −5  @alice", "   +7 −89 @alice", "          @alice"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q:\n%s", want, out)
+		}
+	}
+	if raw := m.View().Content; !strings.Contains(raw, addStyle.Render("   +7")) || !strings.Contains(raw, delStyle.Render("−89")) {
+		t.Errorf("counts not colored:\n%q", raw)
+	}
+
+	// No sizes known: no column, so the author sits where it did before.
+	col := func(view string) int {
+		for _, l := range strings.Split(view, "\n") {
+			if i := strings.Index(l, "@alice"); i >= 0 {
+				return ansi.StringWidth(l[:i])
+			}
+		}
+		return -1
+	}
+	withCol := col(out)
+	m = newModel(snapshot(c), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
+	if noCol := col(plain(m)); withCol != noCol {
+		t.Errorf("author column moved (%d vs %d): the title should give up the space", withCol, noCol)
 	}
 }

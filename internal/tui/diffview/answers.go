@@ -128,7 +128,7 @@ func (m Model) answerLines(ai int) []string {
 		out = append(out, wrap("⚠ "+a.Error, w)...)
 	default:
 		out = append(out, "")
-		out = append(out, wrap(a.Text, w)...)
+		out = append(out, m.markdownLines(a.Text, w)...)
 	}
 	return out
 }
@@ -138,7 +138,7 @@ func (m Model) olderCommit(a state.Answer) bool {
 }
 
 func (m Model) renderAnswerRow(r row, w int, selected bool) string {
-	plain := strings.Repeat(" ", threadIndent) + "┃ " + r.text
+	plain := strings.Repeat(" ", threadIndent) + "┃ " + ansi.Strip(r.text)
 	if selected {
 		return cursorSty.Render(pad(ansi.Truncate(plain, w, "…"), w))
 	}

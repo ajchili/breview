@@ -5,6 +5,7 @@ package inbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,10 +30,10 @@ type Options struct {
 	OpenURL func(string) error
 	// Now returns the current time. Optional; defaults to time.Now.
 	Now func() time.Time
-	// LookupReview fetches the user's own review of a change; nil means
-	// unknown. Optional; without it no review status is shown.
-	// authored asks, for the user's own change, how others reviewed it.
-	LookupReview func(ctx context.Context, ref forge.ChangeRef, authored bool) (*forge.OwnReview, error)
+	// Lookup fetches a change's review status (the user's own review, or
+	// for the user's own change (authored) how others reviewed it) and its
+	// line counts. Optional; without it neither is shown.
+	Lookup func(ctx context.Context, ref forge.ChangeRef, authored bool) (data.Lookup, error)
 	// CheckUpdate looks for (and may install) a new breview release and
 	// returns a notice to show, or "". Optional.
 	CheckUpdate func(context.Context) string
@@ -78,11 +79,11 @@ type cacheSavedMsg struct{ err error }
 type tickMsg struct{}
 type spinMsg struct{}
 type updateMsg struct{ notice string }
-type reviewMsg struct {
-	gen    int
-	ref    forge.ChangeRef
-	review *forge.OwnReview
-	err    error
+type lookupMsg struct {
+	gen int
+	ref forge.ChangeRef
+	res data.Lookup
+	err error
 }
 
 // New creates the model.
@@ -139,7 +140,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.saveCmd()
 
-	case reviewMsg:
+	case lookupMsg:
 		if msg.gen != m.gen || !m.loading[msg.ref] {
 			return m, nil // from an earlier refresh
 		}
@@ -147,8 +148,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case msg.err != nil:
 			m.failed[msg.ref] = true // keep any earlier result
-		case msg.review != nil:
-			m.snap = m.snap.WithOwnReview(msg.ref, msg.review)
+		case msg.res.Review != nil || msg.res.Lines != nil:
+			m.snap = m.snap.WithLookup(msg.ref, msg.res)
 			m.setItems(m.selectedRef())
 		}
 		if len(m.loading) == 0 {
@@ -198,7 +199,7 @@ func spinTick() tea.Cmd {
 // lookupReviews starts a review lookup for every change in the accounts
 // that just refreshed successfully.
 func (m *Model) lookupReviews(fresh data.Snapshot) tea.Cmd {
-	if m.opts.LookupReview == nil {
+	if m.opts.Lookup == nil {
 		return nil
 	}
 	m.gen++
@@ -222,12 +223,12 @@ func (m *Model) lookupReviews(fresh data.Snapshot) tea.Cmd {
 					continue
 				}
 				m.loading[it.Ref] = true
-				gen, ref, lookup, authored := m.gen, it.Ref, m.opts.LookupReview, list.authored
+				gen, ref, lookup, authored := m.gen, it.Ref, m.opts.Lookup, list.authored
 				cmds = append(cmds, func() tea.Msg {
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					rv, err := lookup(context.Background(), ref, authored)
-					return reviewMsg{gen, ref, rv, err}
+					res, err := lookup(context.Background(), ref, authored)
+					return lookupMsg{gen, ref, res, err}
 				})
 			}
 		}
@@ -382,6 +383,8 @@ var (
 	noticeStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	loadingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	failedStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightMagenta).Bold(true)
+	addStyle       = lipgloss.NewStyle().Foreground(lipgloss.Green)
+	delStyle       = lipgloss.NewStyle().Foreground(lipgloss.Red)
 )
 
 // View renders the inbox.
@@ -434,15 +437,26 @@ func (m Model) View() tea.View {
 
 func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 	// Column widths sized to content, capped so the title keeps most space.
-	refW, authorW, acctW := 0, 0, 0
+	refW, authorW, acctW, addW, delW := 0, 0, 0, 0, 0
 	for _, it := range m.items {
 		refW = max(refW, ansi.StringWidth(it.Ref.String()))
 		authorW = max(authorW, ansi.StringWidth(it.Author)+1)
 		acctW = max(acctW, ansi.StringWidth(it.Ref.Account))
+		if it.Lines != nil {
+			addW = max(addW, ansi.StringWidth(addText(it.Lines)))
+			delW = max(delW, ansi.StringWidth(delText(it.Lines)))
+		}
 	}
 	refW, authorW, acctW = min(refW, 40), min(authorW, 16), min(acctW, 14)
+	linesW := 0 // "+12 −3", aligned; the column is left out if no sizes are known
+	if addW > 0 {
+		linesW = addW + 1 + delW
+	}
 	const markW, ageW, gaps = 2, 4, 5
 	titleW := max(10, m.width-2-refW-markW-authorW-acctW-ageW-gaps)
+	if linesW > 0 {
+		titleW = max(10, titleW-linesW-1)
+	}
 
 	now := m.opts.Now()
 	out := make([]string, 0, len(items))
@@ -462,8 +476,12 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 		}
 		if i == selected {
 			// The mark keeps its color; reversing it would hide it.
+			rest := slices.Clone(cells[2:])
+			if linesW > 0 {
+				rest = slices.Insert(rest, 1, ansi.Strip(linesCell(it.Lines, addW, delW)))
+			}
 			out = append(out, selectedStyle.Render("› "+cells[0])+" "+mark.render()+
-				selectedStyle.Render(" "+strings.Join(cells[2:], " ")))
+				selectedStyle.Render(" "+strings.Join(rest, " ")))
 			continue
 		}
 		cells[0] = refStyle.Render(cells[0])
@@ -474,6 +492,9 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 		cells[3] = style.Dim(cells[3])
 		cells[4] = style.Dim(cells[4])
 		cells[5] = accountStyle.Render(cells[5])
+		if linesW > 0 {
+			cells = slices.Insert(cells, 3, linesCell(it.Lines, addW, delW))
+		}
 		out = append(out, "  "+strings.Join(cells, " "))
 	}
 	return out
@@ -559,6 +580,22 @@ func (m Model) reviewMark(it forge.ChangeSummary) mark {
 		k.glyph, k.paint = "○", paint(pendingStyle)
 	}
 	return k
+}
+
+func addText(l *forge.LineStats) string { return fmt.Sprintf("+%d", l.Additions) }
+func delText(l *forge.LineStats) string { return fmt.Sprintf("−%d", l.Deletions) }
+
+// linesCell renders a change's size as "+12 −3": additions right-aligned
+// in addW cells, deletions left-aligned in delW, so the columns line up.
+// Unknown sizes are blank.
+func linesCell(l *forge.LineStats, addW, delW int) string {
+	if l == nil {
+		return strings.Repeat(" ", addW+1+delW)
+	}
+	add, del := addText(l), delText(l)
+	add = strings.Repeat(" ", max(0, addW-ansi.StringWidth(add))) + add
+	del += strings.Repeat(" ", max(0, delW-ansi.StringWidth(del)))
+	return addStyle.Render(add) + " " + delStyle.Render(del)
 }
 
 // fit truncates or pads s to exactly w cells.

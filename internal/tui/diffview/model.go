@@ -125,7 +125,8 @@ type Model struct {
 	expanded    map[int]bool  // thread index → shown in full (resolved threads start folded)
 
 	hl      *highlight.Highlighter
-	hlCache map[[3]int]string // (file, hunk, line) → highlighted text
+	hlCache map[[3]int]string  // (file, hunk, line) → highlighted text
+	mdCache map[mdKey][]string // rendered markdown (answers, comments)
 
 	cursor, offset int
 	width, height  int
@@ -172,6 +173,7 @@ func New(opts Options) Model {
 		opts:     opts,
 		hl:       highlight.NewStyle(opts.Syntax, opts.Dark),
 		hlCache:  map[[3]int]string{},
+		mdCache:  map[mdKey][]string{},
 		expanded: map[int]bool{},
 		seq:      nextSeq.Add(1),
 		width:    max(opts.Width, 20),
@@ -583,7 +585,7 @@ func (m Model) threadLines(ti int) []string {
 			out = append(out, "↳ "+head(c))
 			indent = "  "
 		}
-		for _, l := range wrap(strings.TrimSpace(c.Body), w-len(indent)) {
+		for _, l := range m.markdownLines(c.Body, w-len(indent)) {
 			out = append(out, indent+l)
 		}
 	}
@@ -1247,14 +1249,14 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 	case rowBlank:
 		return ""
 	case rowThread:
-		plain = strings.Repeat(" ", threadIndent) + "┃ " + r.text
+		plain = strings.Repeat(" ", threadIndent) + "┃ " + ansi.Strip(r.text)
 		bar := threadStyle.Render("┃ ")
 		text := r.text
 		if strings.HasPrefix(text, "💬") || strings.HasPrefix(text, "↳") {
 			text = boldStyle.Render(text)
 		}
 		if m.threads[r.thread].Resolved {
-			bar, text = style.Dim("┃ "), style.Dim(r.text)
+			bar, text = style.Dim("┃ "), style.Dim(ansi.Strip(r.text))
 		}
 		styled = strings.Repeat(" ", threadIndent) + bar + text
 	}
