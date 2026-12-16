@@ -30,7 +30,7 @@ Every token is checked against the forge before the account is saved. With `--gl
 
 The inbox has two lists; `tab` switches between them.
 
-- **Review requested**: changes waiting for your review. The mark before each title is your own review: `○` none yet, `✓` approved, `✗` changes requested, `●` commented, with `↻` when new commits arrived after it.
+- **Review requested**: changes waiting for your review. The mark before each title is your own review: `○` none yet, `✓` approved, `✗` changes requested, `●` commented, with `↻` when new commits arrived after it. Changes you've approved are hidden (unless new commits arrived since); `a` shows or hides them.
 - **Mine**: your own open changes, including ones a coding agent opened as you or assigned to you, so you can review its work before it merges. Open one like any other change to read the diff, leave comments or ask an agent about it. Here the mark sums up the other reviewers: `✗` if anyone requested changes, else `✓` if anyone approved, `●` if anyone commented, `○` if nobody has reviewed yet.
 
 

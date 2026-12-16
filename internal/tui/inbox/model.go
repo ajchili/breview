@@ -53,6 +53,9 @@ type Model struct {
 	refreshing bool
 	status     string
 	showHelp   bool
+	// showApproved shows review requests the user already approved; they're
+	// hidden by default (a toggles).
+	showApproved bool
 	// notice is the result of the update check.
 	notice string
 
@@ -92,7 +95,7 @@ func New(opts Options) Model {
 		opts.Now = time.Now
 	}
 	m := Model{opts: opts, snap: opts.Initial, width: 80, height: 24, sems: map[string]chan struct{}{}}
-	m.items = m.snap.Items(m.list, m.sort)
+	m.items = m.visible(m.list)
 	return m
 }
 
@@ -281,6 +284,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			open, u := m.opts.OpenURL, it.URL
 			return m, func() tea.Msg { return openedMsg{open(u)} }
 		}
+	case "a":
+		if m.list == data.ListReview {
+			selected := m.selectedRef()
+			m.showApproved = !m.showApproved
+			m.setItems(selected)
+		}
 	case "?":
 		m.showHelp = !m.showHelp
 		m.clamp()
@@ -302,9 +311,53 @@ func (m *Model) selectedRef() *forge.ChangeRef {
 	return nil
 }
 
+// visible is a list as shown: sorted, and in the review list without the
+// changes the user already approved, unless they asked to see them.
+func (m Model) visible(list data.List) []forge.ChangeSummary {
+	items := m.snap.Items(list, m.sort)
+	if list != data.ListReview || m.showApproved {
+		return items
+	}
+	return slices.DeleteFunc(items, approved)
+}
+
+// hiddenApproved counts the review requests hidden by visible.
+func (m Model) hiddenApproved() int {
+	if m.showApproved {
+		return 0
+	}
+	n := 0
+	for _, it := range m.snap.Items(data.ListReview, m.sort) {
+		if approved(it) {
+			n++
+		}
+	}
+	return n
+}
+
+// approved reports whether the user's approval of a change still stands:
+// commits pushed since (↻) put it back up for review.
+func approved(it forge.ChangeSummary) bool {
+	return it.MyReview != nil && it.MyReview.State == forge.ReviewApproved && !it.MyReview.Outdated
+}
+
+// approvedHint says how to see or hide approved changes, or "".
+func (m Model) approvedHint() string {
+	switch {
+	case m.list != data.ListReview:
+		return ""
+	case m.showApproved:
+		return "a hide approved"
+	}
+	if n := m.hiddenApproved(); n > 0 {
+		return fmt.Sprintf("%d approved hidden · a show", n)
+	}
+	return ""
+}
+
 // setItems re-sorts and keeps the cursor on the same change if it's still there.
 func (m *Model) setItems(keep *forge.ChangeRef) {
-	m.items = m.snap.Items(m.list, m.sort)
+	m.items = m.visible(m.list)
 	if keep != nil {
 		for i, it := range m.items {
 			if it.Ref == *keep {
@@ -352,11 +405,15 @@ func (m Model) footerLines() []string {
 	if m.showHelp {
 		lines = append(lines,
 			style.Dim("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
-			style.Dim("enter open · o open in browser · r refresh · s cycle sort · tab review requests / mine · q quit"),
+			style.Dim("enter open · o open in browser · r refresh · s cycle sort · tab review requests / mine · a show/hide approved · q quit"),
 			reviewLegend(m.list),
 		)
 	} else {
-		lines = append(lines, style.Dim("enter open · tab review requests / mine · r refresh · s sort · ? help · q quit"))
+		keys := "enter open · tab review requests / mine · r refresh · s sort · ? help · q quit"
+		if h := m.approvedHint(); h != "" {
+			keys = h + " · " + keys
+		}
+		lines = append(lines, style.Dim(keys))
 	}
 	return lines
 }
@@ -416,7 +473,11 @@ func (m Model) View() tea.View {
 		if m.list == data.ListMine {
 			b.WriteString("You have no open pull/merge requests.\n")
 		} else {
-			b.WriteString("Nothing is waiting for your review.\n")
+			b.WriteString("Nothing is waiting for your review.")
+			if n := m.hiddenApproved(); n > 0 {
+				b.WriteString(style.Dim(fmt.Sprintf(" (%d you approved hidden · a to show)", n)))
+			}
+			b.WriteString("\n")
 		}
 		rows--
 	default:
@@ -502,8 +563,8 @@ func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
 
 // tabs renders the two lists' names and sizes, the shown one highlighted.
 func (m Model) tabs() string {
-	review := fmt.Sprintf("Review requested (%d)", len(m.snap.Items(data.ListReview, m.sort)))
-	mine := fmt.Sprintf("Mine (%d)", len(m.snap.Items(data.ListMine, m.sort)))
+	review := fmt.Sprintf("Review requested (%d)", len(m.visible(data.ListReview)))
+	mine := fmt.Sprintf("Mine (%d)", len(m.visible(data.ListMine)))
 	if m.list == data.ListMine {
 		return style.Dim(review) + "  " + tabStyle.Render(mine)
 	}

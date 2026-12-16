@@ -93,7 +93,7 @@ func TestMarksMyReview(t *testing.T) {
 		items = append(items, it)
 	}
 	m := newModel(snapshot(items...), nil)
-	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20}, key("a")) // show approved
 	out := plain(m)
 	for _, want := range []string{"✓  Change o/a", "✓↻ Change o/b", "✗  Change o/c", "○  Change o/d", "   Change o/e"} {
 		if !strings.Contains(out, want) {
@@ -395,5 +395,72 @@ func TestLineCounts(t *testing.T) {
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
 	if noCol := col(plain(m)); withCol != noCol {
 		t.Errorf("author column moved (%d vs %d): the title should give up the space", withCol, noCol)
+	}
+}
+
+func TestHidesApprovedByDefault(t *testing.T) {
+	done := change("work", "o/done", 1, time.Hour)
+	done.MyReview = own(forge.ReviewApproved, false)
+	pushed := change("work", "o/pushed", 2, 2*time.Hour) // approved, then new commits
+	pushed.MyReview = own(forge.ReviewApproved, true)
+	todo := change("work", "o/todo", 3, 3*time.Hour)
+	mine := change("work", "o/mine", 9, time.Minute)
+	mine.MyReview = own(forge.ReviewApproved, false) // others approved it
+	snap := snapshot(done, pushed, todo)
+	snap.Results[0].Authored = []forge.ChangeSummary{mine}
+
+	m := newModel(snap, nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
+	out := plain(m)
+	if strings.Contains(out, "o/done") || !strings.Contains(out, "o/pushed") || !strings.Contains(out, "o/todo") {
+		t.Errorf("approved change should be hidden, re-pushed one shown:\n%s", out)
+	}
+	if !strings.Contains(out, "Review requested (2)") || !strings.Contains(out, "1 approved hidden · a show") {
+		t.Errorf("want count and hint:\n%s", out)
+	}
+
+	m, _ = send(t, m, key("down"), key("a")) // on o/todo, show approved
+	out = plain(m)
+	if !strings.Contains(out, "o/done") || !strings.Contains(out, "Review requested (3)") || !strings.Contains(out, "a hide approved") {
+		t.Errorf("a should show approved:\n%s", out)
+	}
+	if it, _ := m.selected(); it.Ref.Repo != "o/todo" {
+		t.Errorf("cursor moved to %s", it.Ref.Repo)
+	}
+	m, _ = send(t, m, key("a"))
+	if out := plain(m); strings.Contains(out, "o/done") {
+		t.Errorf("a again should hide:\n%s", out)
+	}
+
+	// Mine isn't filtered: approved changes of your own still need merging.
+	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if out := plain(m); !strings.Contains(out, "o/mine") || strings.Contains(out, "approved hidden") {
+		t.Errorf("mine list:\n%s", out)
+	}
+}
+
+func TestEverythingApprovedSaysSo(t *testing.T) {
+	done := change("work", "o/done", 1, time.Hour)
+	done.MyReview = own(forge.ReviewApproved, false)
+	m := newModel(snapshot(done), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
+	if out := plain(m); !strings.Contains(out, "Nothing is waiting for your review. (1 you approved hidden · a to show)") {
+		t.Errorf("empty state:\n%s", out)
+	}
+}
+
+func TestApprovalHidesAfterLookup(t *testing.T) {
+	fresh := snapshot(change("work", "o/a", 1, time.Hour), change("work", "o/b", 2, 2*time.Hour))
+	m := New(Options{
+		Fetch: func(context.Context) data.Snapshot { return fresh },
+		Now:   func() time.Time { return t0 },
+		Lookup: func(context.Context, forge.ChangeRef, bool) (data.Lookup, error) {
+			return data.Lookup{}, nil
+		},
+	})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20}, fetchedMsg{fresh})
+	m, _ = send(t, m, lookupMsg{gen: m.gen, ref: fresh.Results[0].Items[0].Ref, res: data.Lookup{Review: own(forge.ReviewApproved, false)}})
+	if out := plain(m); strings.Contains(out, "o/a#1") || !strings.Contains(out, "o/b#2") {
+		t.Errorf("o/a should hide once its approval is known:\n%s", out)
 	}
 }
