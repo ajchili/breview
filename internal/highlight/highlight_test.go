@@ -57,3 +57,42 @@ func TestNewStyle(t *testing.T) {
 		t.Errorf("unknown falls back = %s", got)
 	}
 }
+
+func TestDetectByShebangAndExtension(t *testing.T) {
+	cases := []struct {
+		path, first, want string // want: lexer name, "" for none
+	}{
+		{"bin/deploy", "#!/usr/bin/env bash", "Bash"},
+		{"bin/deploy", "#!/bin/sh -e", "Bash"},
+		{"scripts/run", "#!/usr/bin/env -S VAR=1 python3 -u", "Python"},
+		{"scripts/py", "#!/usr/bin/python3.12", "Python"},
+		{"login", "#!/usr/bin/expect -f", "Tcl"},
+		{"tool", "#!/usr/bin/env node", "JavaScript"},
+		{"login.exp", "", "Tcl"},
+		{"build.sh", "#!/usr/bin/env python3", "Bash"}, // the name wins
+		{"notes", "just text", ""},
+		{"empty", "#!", ""},
+		{"weird", "#!/usr/bin/env -S", ""},
+	}
+	for _, c := range cases {
+		h := New(true)
+		h.Detect(c.path, c.first)
+		got := ""
+		if l := h.lexer(c.path); l != nil {
+			got = l.Config().Name
+		}
+		if got != c.want {
+			t.Errorf("%s %q: lexer %q, want %q", c.path, c.first, got, c.want)
+		}
+	}
+}
+
+func TestDetectAfterUnknownLine(t *testing.T) {
+	// A line drawn before the first line was known doesn't stick.
+	h := New(true)
+	h.Line("bin/deploy", "echo hi", nil)
+	h.Detect("bin/deploy", "#!/bin/bash")
+	if !strings.Contains(h.Line("bin/deploy", `echo "hi"`, nil), "\x1b[") {
+		t.Error("shebang script not highlighted")
+	}
+}

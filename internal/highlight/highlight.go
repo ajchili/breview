@@ -7,6 +7,7 @@ package highlight
 
 import (
 	"image/color"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -56,12 +57,89 @@ func (h *Highlighter) lexer(path string) chroma.Lexer {
 	defer h.mu.Unlock()
 	l, ok := h.lexers[path]
 	if !ok {
-		if l = lexers.Match(path); l != nil {
-			l = chroma.Coalesce(l)
-		}
+		l = byName(path)
 		h.lexers[path] = l
 	}
 	return l
+}
+
+// Detect tells the highlighter a file's first line, so files whose name
+// says nothing (scripts like bin/deploy) are highlighted by their shebang:
+// "#!/usr/bin/env bash", "#!/bin/sh", "#!/usr/bin/expect"… The file name
+// still wins when it's recognized.
+func (h *Highlighter) Detect(path, firstLine string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l, ok := h.lexers[path]; ok && l != nil {
+		return
+	}
+	l := byName(path)
+	if l == nil {
+		l = byShebang(firstLine)
+	}
+	h.lexers[path] = l
+}
+
+// extAliases maps extensions Chroma doesn't know to a lexer it has.
+var extAliases = map[string]string{
+	".exp": "tcl", // Expect scripts are Tcl
+}
+
+// interpAliases maps shebang interpreters to lexer names where they differ.
+var interpAliases = map[string]string{
+	"sh": "bash", "dash": "bash", "ash": "bash", "ksh": "bash", "mksh": "bash",
+	"expect": "tcl", "tclsh": "tcl", "wish": "tcl",
+	"node": "javascript", "nodejs": "javascript", "deno": "typescript", "bun": "typescript",
+	"pwsh": "powershell", "osascript": "applescript", "runghc": "haskell", "runhaskell": "haskell",
+}
+
+func byName(path string) chroma.Lexer {
+	l := lexers.Match(path)
+	if l == nil {
+		if name, ok := extAliases[strings.ToLower(filepath.Ext(path))]; ok {
+			l = lexers.Get(name)
+		}
+	}
+	if l == nil {
+		return nil
+	}
+	return chroma.Coalesce(l)
+}
+
+// byShebang picks a lexer from a "#!" line's interpreter, or nil.
+func byShebang(line string) chroma.Lexer {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#!")
+	if !ok {
+		return nil
+	}
+	args := strings.Fields(rest)
+	if len(args) == 0 {
+		return nil
+	}
+	interp := filepath.Base(args[0])
+	if interp == "env" { // #!/usr/bin/env [-S] [VAR=x] bash
+		interp = ""
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
+				continue
+			}
+			interp = filepath.Base(a)
+			break
+		}
+	}
+	if interp == "" {
+		return nil
+	}
+	// python3.12 → python3 → python
+	for _, name := range []string{interp, strings.TrimRight(interp, "0123456789."), strings.TrimRight(strings.TrimRight(interp, "0123456789."), "-")} {
+		if alias, ok := interpAliases[name]; ok {
+			name = alias
+		}
+		if l := lexers.Get(name); l != nil && l != lexers.Fallback {
+			return chroma.Coalesce(l)
+		}
+	}
+	return nil
 }
 
 func (h *Highlighter) tokenStyle(t chroma.TokenType) lipgloss.Style {

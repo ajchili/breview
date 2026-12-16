@@ -388,3 +388,21 @@ func TestHelpOverlay(t *testing.T) {
 		t.Error("any key should just close help")
 	}
 }
+
+func TestShebangScriptIsHighlighted(t *testing.T) {
+	line := func(first string) string {
+		files := []diff.File{file("bin/deploy", diff.Added, "@@ -0,0 +1,2 @@\n+"+first+"\n+echo \"deploying $1\"\n")}
+		m := load(t, files, nil, 140, 40)
+		for _, l := range strings.Split(m.View(), "\n") {
+			if strings.Contains(ansi.Strip(l), `echo "deploying`) {
+				return l
+			}
+		}
+		t.Fatal("script line not found")
+		return ""
+	}
+	plainText, script := line("no shebang here"), line("#!/usr/bin/env bash")
+	if strings.Count(script, "\x1b[") <= strings.Count(plainText, "\x1b[") {
+		t.Errorf("shebang script not highlighted:\n%q\nvs plain\n%q", script, plainText)
+	}
+}

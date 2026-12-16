@@ -182,8 +182,30 @@ func (m Model) highlighted(fi, hi, li int, text string) string {
 	code, ok := m.hlCache[key]
 	if !ok {
 		f := m.files[fi]
+		if first, ok := firstLine(f); ok {
+			m.hl.Detect(f.Path(), first) // scripts named without an extension
+		}
 		code = m.hl.Line(f.Path(), text, m.lineBG(f.Hunks[hi].Lines[li].Kind))
 		m.hlCache[key] = code
 	}
 	return code
+}
+
+// firstLine is the text of the file's line 1 (the new version's, else the
+// old one's), if the diff shows it.
+func firstLine(f diff.File) (string, bool) {
+	if len(f.Hunks) == 0 {
+		return "", false
+	}
+	for _, l := range f.Hunks[0].Lines {
+		if l.Kind != diff.Del && l.New == 1 {
+			return l.Text, true
+		}
+	}
+	for _, l := range f.Hunks[0].Lines {
+		if l.Kind != diff.Add && l.Old == 1 {
+			return l.Text, true
+		}
+	}
+	return "", false
 }
