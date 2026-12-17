@@ -65,7 +65,7 @@ func TestRendersCachedItemsAndAge(t *testing.T) {
 	m := newModel(snapshot(change("work", "o/a", 1, time.Hour), change("work", "o/b", 2, 3*24*time.Hour)), nil)
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
 	out := plain(m)
-	for _, want := range []string{"Review requested (2)", "updated 2m ago", "o/a#1", "@alice", "1h", "3d", "work"} {
+	for _, want := range []string{"Review requested 2", "updated 2m ago", "o/a#1", "@alice", "1h", "3d", "work"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("view missing %q:\n%s", want, out)
 		}
@@ -275,7 +275,7 @@ func TestReviewMarksAreColored(t *testing.T) {
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
 	raw := m.View().Content
 	for _, want := range []string{
-		approvedStyle.Render("✓") + outdatedStyle.Render("↻"), // selected row keeps its colors
+		approvedStyle.Background(m.selBG()).Render("✓") + outdatedStyle.Background(m.selBG()).Render("↻"), // selected row keeps its colors
 		changesStyle.Render("✗"),
 	} {
 		if !strings.Contains(raw, want) {
@@ -305,7 +305,7 @@ func TestMineTab(t *testing.T) {
 		},
 	})
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
-	if out := plain(m); !strings.Contains(out, "Review requested (1)  Mine (1)") || strings.Contains(out, "o/mine") {
+	if out := plain(m); !strings.Contains(out, "Review requested 1   Mine 1") || strings.Contains(out, "o/mine") {
 		t.Errorf("review list:\n%s", out)
 	}
 	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
@@ -332,7 +332,7 @@ func TestMineTab(t *testing.T) {
 func TestMineEmptyState(t *testing.T) {
 	m := newModel(snapshot(change("work", "o/a", 1, time.Hour)), nil)
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20}, tea.KeyPressMsg{Code: tea.KeyTab})
-	if out := plain(m); strings.Contains(out, "o/a#1") || !strings.Contains(out, "Mine (0)") {
+	if out := plain(m); strings.Contains(out, "o/a#1") || !strings.Contains(out, "Mine 0") {
 		t.Errorf("view:\n%s", out)
 	}
 }
@@ -372,7 +372,7 @@ func TestLineCounts(t *testing.T) {
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
 	out := plain(m)
 	// Additions right-aligned, deletions left-aligned, unknown blank.
-	for _, want := range []string{"+1234 −5  @alice", "   +7 −89 @alice", "          @alice"} {
+	for _, want := range []string{"+1234 −5  ▮▮▮ @alice", "   +7 −89 ▮▮▯ @alice", "              @alice"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("view missing %q:\n%s", want, out)
 		}
@@ -415,13 +415,13 @@ func TestHidesApprovedByDefault(t *testing.T) {
 	if strings.Contains(out, "o/done") || !strings.Contains(out, "o/pushed") || !strings.Contains(out, "o/todo") {
 		t.Errorf("approved change should be hidden, re-pushed one shown:\n%s", out)
 	}
-	if !strings.Contains(out, "Review requested (2)") || !strings.Contains(out, "1 approved hidden · a show") {
+	if !strings.Contains(out, "Review requested 2") || !strings.Contains(out, "1 approved hidden (a)") {
 		t.Errorf("want count and hint:\n%s", out)
 	}
 
 	m, _ = send(t, m, key("down"), key("a")) // on o/todo, show approved
 	out = plain(m)
-	if !strings.Contains(out, "o/done") || !strings.Contains(out, "Review requested (3)") || !strings.Contains(out, "a hide approved") {
+	if !strings.Contains(out, "o/done") || !strings.Contains(out, "Review requested 3") || !strings.Contains(out, "showing approved (a)") {
 		t.Errorf("a should show approved:\n%s", out)
 	}
 	if it, _ := m.selected(); it.Ref.Repo != "o/todo" {
@@ -462,5 +462,46 @@ func TestApprovalHidesAfterLookup(t *testing.T) {
 	m, _ = send(t, m, lookupMsg{gen: m.gen, ref: fresh.Results[0].Items[0].Ref, res: data.Lookup{Review: own(forge.ReviewApproved, false)}})
 	if out := plain(m); strings.Contains(out, "o/a#1") || !strings.Contains(out, "o/b#2") {
 		t.Errorf("o/a should hide once its approval is known:\n%s", out)
+	}
+}
+
+func TestPolishedLayout(t *testing.T) {
+	a := change("work", "o/a", 1, time.Hour)
+	a.Lines = &forge.LineStats{Additions: 10, Deletions: 2}
+	b := change("work", "o/b", 2, 2*time.Hour)
+	b.Draft = true
+	m := newModel(snapshot(a, b), nil)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	out := plain(m)
+	for _, want := range []string{"CHANGE", "TITLE", "SIZE", "AUTHOR", "AGE", "ACCOUNT", "▌ o/a#1", "draft · Change o/b", "enter open", "─────"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("view missing %q:\n%s", want, out)
+		}
+	}
+	// The selected row is highlighted across the whole width.
+	for _, l := range strings.Split(m.View().Content, "\n") {
+		if strings.Contains(ansi.Strip(l), "o/a#1") {
+			if w := ansi.StringWidth(l); w != 100 {
+				t.Errorf("selected row is %d wide, want 100", w)
+			}
+			if !strings.Contains(l, "48;5;254") { // the light theme's selection background
+				t.Errorf("selected row has no background: %q", l)
+			}
+		}
+	}
+	// Nothing wraps on a narrow terminal.
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 50, Height: 12})
+	for _, l := range strings.Split(m.View().Content, "\n") {
+		if w := ansi.StringWidth(l); w > 50 {
+			t.Errorf("line %d wide on a 50-column terminal: %q", w, ansi.Strip(l))
+		}
+	}
+}
+
+func TestSizeClass(t *testing.T) {
+	for n, want := range map[int]int{0: 1, 50: 1, 51: 2, 500: 2, 501: 3, 5000: 3} {
+		if got := sizeClass(&forge.LineStats{Additions: n}); got != want {
+			t.Errorf("%d lines: class %d, want %d", n, got, want)
+		}
 	}
 }

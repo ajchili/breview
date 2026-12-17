@@ -5,6 +5,7 @@ package inbox
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ type Options struct {
 	// for the user's own change (authored) how others reviewed it) and its
 	// line counts. Optional; without it neither is shown.
 	Lookup func(ctx context.Context, ref forge.ChangeRef, authored bool) (data.Lookup, error)
+	// Dark selects the palette for backgrounds (selection, tabs).
+	Dark bool
 	// CheckUpdate looks for (and may install) a new breview release and
 	// returns a notice to show, or "". Optional.
 	CheckUpdate func(context.Context) string
@@ -347,10 +350,10 @@ func (m Model) approvedHint() string {
 	case m.list != data.ListReview:
 		return ""
 	case m.showApproved:
-		return "a hide approved"
+		return "showing approved (a)"
 	}
 	if n := m.hiddenApproved(); n > 0 {
-		return fmt.Sprintf("%d approved hidden · a show", n)
+		return fmt.Sprintf("%d approved hidden (a)", n)
 	}
 	return ""
 }
@@ -387,48 +390,65 @@ func (m *Model) clamp() {
 }
 
 func (m Model) footerLines() []string {
-	var lines []string
+	lines := []string{m.rule()}
 	errs := m.snap.Errors()
 	for i, e := range errs {
 		if i == 3 {
-			lines = append(lines, fmt.Sprintf("… and %d more", len(errs)-3))
+			lines = append(lines, fmt.Sprintf(" … and %d more", len(errs)-3))
 			break
 		}
-		lines = append(lines, errStyle.Render("✗ "+ansi.Truncate(e, max(m.width-2, 10), "…")))
+		lines = append(lines, errStyle.Render(" ✗ "+ansi.Truncate(e, max(m.width-3, 10), "…")))
 	}
 	if m.notice != "" {
-		lines = append(lines, noticeStyle.Render("⬆ "+ansi.Truncate(m.notice, max(m.width-2, 10), "…")))
+		lines = append(lines, noticeStyle.Render(" ⬆ "+ansi.Truncate(m.notice, max(m.width-3, 10), "…")))
 	}
 	if m.status != "" && len(errs) == 0 {
-		lines = append(lines, style.Dim(m.status))
+		lines = append(lines, style.Dim(" "+m.status))
 	}
 	if m.showHelp {
 		lines = append(lines,
-			style.Dim("j/k ↓/↑ move · g/G top/bottom · ctrl+d/u half page"),
-			style.Dim("enter open · o open in browser · r refresh · s cycle sort · tab review requests / mine · a show/hide approved · q quit"),
-			reviewLegend(m.list),
+			keyHints("j/k", "move", "g/G", "top/bottom", "ctrl+d/u", "half page"),
+			keyHints("enter", "open", "o", "open in browser", "r", "refresh", "s", "cycle sort", "tab", "review requests / mine", "a", "show/hide approved", "q", "quit"),
+			" "+reviewLegend(m.list),
 		)
 	} else {
-		keys := "enter open · tab review requests / mine · r refresh · s sort · ? help · q quit"
+		line := keyHints("enter", "open", "tab", "switch", "r", "refresh", "s", "sort", "?", "help", "q", "quit")
 		if h := m.approvedHint(); h != "" {
-			keys = h + " · " + keys
+			line = " " + approvedHintStyle.Render(h) + "  " + strings.TrimPrefix(line, " ")
 		}
-		lines = append(lines, style.Dim(keys))
+		lines = append(lines, ansi.Truncate(line, max(m.width, 10), "…"))
 	}
 	return lines
 }
 
+// keyHints renders key/label pairs: the key bright, its label dim.
+func keyHints(pairs ...string) string {
+	var parts []string
+	for i := 0; i+1 < len(pairs); i += 2 {
+		parts = append(parts, keyStyle.Render(pairs[i])+" "+style.Dim(pairs[i+1]))
+	}
+	return " " + strings.Join(parts, "  ")
+}
+
+// rule is a dim line across the screen.
+func (m Model) rule() string { return style.Dim(strings.Repeat("─", max(m.width, 1))) }
+
+// headerLines are the title bar, a rule and the column headings.
+const headerLines = 3
+
 func (m Model) visibleRows() int {
-	const headerLines = 2
 	return max(1, m.height-headerLines-len(m.footerLines()))
 }
 
 var (
-	titleStyle    = lipgloss.NewStyle().Bold(true)
-	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Red)
-	selectedStyle = lipgloss.NewStyle().Reverse(true)
-	refStyle      = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
-	accountStyle  = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
+	errStyle          = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	refStyle          = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
+	accountStyle      = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
+	brandStyle        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Black).Background(lipgloss.Cyan)
+	cursorBar         = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
+	keyStyle          = lipgloss.NewStyle().Bold(true)
+	headStyle         = lipgloss.NewStyle().Faint(true).Bold(true)
+	approvedHintStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightGreen)
 	// Review marks: bold, each its own color, so they read at a glance.
 	approvedStyle  = lipgloss.NewStyle().Foreground(lipgloss.BrightGreen).Bold(true)
 	changesStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightRed).Bold(true)
@@ -436,19 +456,46 @@ var (
 	pendingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightYellow).Bold(true)
 	dismissedStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightBlack).Bold(true)
 	outdatedStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange
-	tabStyle       = lipgloss.NewStyle().Bold(true).Underline(true)
 	noticeStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	loadingStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
 	failedStyle    = lipgloss.NewStyle().Foreground(lipgloss.BrightMagenta).Bold(true)
 	addStyle       = lipgloss.NewStyle().Foreground(lipgloss.Green)
 	delStyle       = lipgloss.NewStyle().Foreground(lipgloss.Red)
+	// Size bar segments: small, medium, large changes.
+	sizeStyles = []lipgloss.Style{
+		lipgloss.NewStyle().Foreground(lipgloss.Green),
+		lipgloss.NewStyle().Foreground(lipgloss.Yellow),
+		lipgloss.NewStyle().Foreground(lipgloss.Red),
+	}
 )
+
+// selBG is the selected row's background; tabBG the shown tab's.
+func (m Model) selBG() color.Color {
+	if m.opts.Dark {
+		return lipgloss.Color("236")
+	}
+	return lipgloss.Color("254")
+}
+
+func (m Model) tabBG() color.Color {
+	if m.opts.Dark {
+		return lipgloss.Color("238")
+	}
+	return lipgloss.Color("252")
+}
+
+// SetDark switches the light/dark palette (the terminal's background
+// became known, or the theme changed).
+func (m Model) SetDark(dark bool) Model {
+	m.opts.Dark = dark
+	return m
+}
 
 // View renders the inbox.
 func (m Model) View() tea.View {
 	var b strings.Builder
 
-	left := titleStyle.Render("breview") + " · " + m.tabs()
+	left := brandStyle.Render(" breview ") + "  " + m.tabs()
 	var right string
 	switch fetched := m.snap.OldestFetch(); {
 	case m.refreshing:
@@ -460,20 +507,26 @@ func (m Model) View() tea.View {
 	default:
 		right = "updated " + age(m.opts.Now().Sub(fetched)) + " ago"
 	}
-	right = style.Dim(right + " · sort: " + m.sort.String())
-	gap := max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))
-	b.WriteString(left + strings.Repeat(" ", gap) + right + "\n\n")
+	right = style.Dim(right+" · sort: "+m.sort.String()) + " "
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 { // too narrow for the status: tabs first
+		right, gap = "", 0
+	}
+	b.WriteString(ansi.Truncate(left+strings.Repeat(" ", gap)+right, max(m.width, 1), "") + "\n")
+	b.WriteString(m.rule() + "\n")
 
 	rows := m.visibleRows()
+	cols := m.columns()
 	switch {
 	case len(m.items) == 0 && m.refreshing:
-		b.WriteString(style.Dim("Loading…") + "\n")
+		b.WriteString("\n" + style.Dim("  Loading…") + "\n")
 		rows--
 	case len(m.items) == 0:
+		b.WriteString("\n")
 		if m.list == data.ListMine {
-			b.WriteString("You have no open pull/merge requests.\n")
+			b.WriteString("  You have no open pull/merge requests.\n")
 		} else {
-			b.WriteString("Nothing is waiting for your review.")
+			b.WriteString("  Nothing is waiting for your review.")
 			if n := m.hiddenApproved(); n > 0 {
 				b.WriteString(style.Dim(fmt.Sprintf(" (%d you approved hidden · a to show)", n)))
 			}
@@ -481,8 +534,9 @@ func (m Model) View() tea.View {
 		}
 		rows--
 	default:
+		b.WriteString(m.renderHeader(cols) + "\n")
 		end := min(len(m.items), m.offset+rows)
-		lines := m.renderRows(m.items[m.offset:end], m.cursor-m.offset)
+		lines := m.renderRows(cols, m.items[m.offset:end], m.cursor-m.offset)
 		for _, l := range lines {
 			b.WriteString(l + "\n")
 		}
@@ -496,79 +550,116 @@ func (m Model) View() tea.View {
 	return v
 }
 
-func (m Model) renderRows(items []forge.ChangeSummary, selected int) []string {
-	// Column widths sized to content, capped so the title keeps most space.
-	refW, authorW, acctW, addW, delW := 0, 0, 0, 0, 0
+// columns are the list's column widths, sized to content and capped so
+// the title keeps most of the space.
+type columns struct {
+	ref, title, author, acct int
+	add, del                 int // the size column's parts; 0 when no sizes are known
+}
+
+const (
+	markW = 2
+	ageW  = 4
+	barW  = 3
+)
+
+func (c columns) sizeW() int {
+	if c.add == 0 {
+		return 0
+	}
+	return c.add + 1 + c.del + 1 + barW
+}
+
+func (m Model) columns() columns {
+	var c columns
 	for _, it := range m.items {
-		refW = max(refW, ansi.StringWidth(it.Ref.String()))
-		authorW = max(authorW, ansi.StringWidth(it.Author)+1)
-		acctW = max(acctW, ansi.StringWidth(it.Ref.Account))
+		c.ref = max(c.ref, ansi.StringWidth(it.Ref.String()))
+		c.author = max(c.author, ansi.StringWidth(it.Author)+1)
+		c.acct = max(c.acct, ansi.StringWidth(it.Ref.Account))
 		if it.Lines != nil {
-			addW = max(addW, ansi.StringWidth(addText(it.Lines)))
-			delW = max(delW, ansi.StringWidth(delText(it.Lines)))
+			c.add = max(c.add, ansi.StringWidth(addText(it.Lines)))
+			c.del = max(c.del, ansi.StringWidth(delText(it.Lines)))
 		}
 	}
-	refW, authorW, acctW = min(refW, 40), min(authorW, 16), min(acctW, 14)
-	linesW := 0 // "+12 −3", aligned; the column is left out if no sizes are known
-	if addW > 0 {
-		linesW = addW + 1 + delW
+	c.ref, c.author, c.acct = max(min(c.ref, 40), len("CHANGE")), min(max(c.author, len("AUTHOR")), 16), min(max(c.acct, len("ACCOUNT")), 14)
+	if c.add > 0 {
+		c.add = max(c.add, len("SIZE")-1)
 	}
-	const markW, ageW, gaps = 2, 4, 5
-	titleW := max(10, m.width-2-refW-markW-authorW-acctW-ageW-gaps)
-	if linesW > 0 {
-		titleW = max(10, titleW-linesW-1)
+	gaps := 5 // between ref, mark, title, author, age, account
+	if w := c.sizeW(); w > 0 {
+		gaps++
 	}
+	c.title = max(10, m.width-2-c.ref-markW-c.author-c.acct-ageW-c.sizeW()-gaps)
+	return c
+}
 
+func (m Model) renderHeader(c columns) string {
+	cells := []string{fit("CHANGE", c.ref), fit("", markW), fit("TITLE", c.title)}
+	if w := c.sizeW(); w > 0 {
+		cells = append(cells, fit("SIZE", w))
+	}
+	cells = append(cells, fit("AUTHOR", c.author), fitRight("AGE", ageW), fit("ACCOUNT", c.acct))
+	return ansi.Truncate(headStyle.Render("  "+strings.Join(cells, " ")), max(m.width, 1), "")
+}
+
+func (m Model) renderRows(c columns, items []forge.ChangeSummary, selected int) []string {
 	now := m.opts.Now()
 	out := make([]string, 0, len(items))
 	for i, it := range items {
-		title := it.Title
-		if it.Draft {
-			title = "[draft] " + title
-		}
-		mark := m.reviewMark(it)
-		cells := []string{
-			fit(it.Ref.String(), refW),
-			mark.text(),
-			fit(title, titleW),
-			fit("@"+it.Author, authorW),
-			fit(age(now.Sub(it.UpdatedAt)), ageW),
-			fit(it.Ref.Account, acctW),
-		}
-		if i == selected {
-			// The mark keeps its color; reversing it would hide it.
-			rest := slices.Clone(cells[2:])
-			if linesW > 0 {
-				rest = slices.Insert(rest, 1, ansi.Strip(linesCell(it.Lines, addW, delW)))
+		sel := i == selected
+		// on styles a segment, with the selection's background behind it.
+		on := func(st lipgloss.Style, s string) string {
+			if sel {
+				st = st.Background(m.selBG())
 			}
-			out = append(out, selectedStyle.Render("› "+cells[0])+" "+mark.render()+
-				selectedStyle.Render(" "+strings.Join(rest, " ")))
-			continue
+			return st.Render(s)
 		}
-		cells[0] = refStyle.Render(cells[0])
-		cells[1] = mark.render()
+		plain := lipgloss.NewStyle()
+		title := fit(it.Title, c.title)
 		if it.Draft {
-			cells[2] = style.Dim(cells[2])
+			title = style.Dim("draft · ") + fit(it.Title, c.title-len("draft · "))
+			if sel {
+				title = on(plain.Faint(true), "draft · ") + on(plain.Bold(true), fit(it.Title, c.title-len("draft · ")))
+			}
+		} else if sel {
+			title = on(plain.Bold(true), title)
 		}
-		cells[3] = style.Dim(cells[3])
-		cells[4] = style.Dim(cells[4])
-		cells[5] = accountStyle.Render(cells[5])
-		if linesW > 0 {
-			cells = slices.Insert(cells, 3, linesCell(it.Lines, addW, delW))
+		sp := on(plain, " ")
+		bar := on(plain, "  ")
+		if sel {
+			bar = on(cursorBar, "▌") + sp
 		}
-		out = append(out, "  "+strings.Join(cells, " "))
+		cells := []string{
+			on(refStyle, fit(it.Ref.String(), c.ref)),
+			m.reviewMark(it).render(on),
+			title,
+		}
+		if c.sizeW() > 0 {
+			cells = append(cells, sizeCell(it.Lines, c, on))
+		}
+		cells = append(cells,
+			on(plain.Faint(true), fit("@"+it.Author, c.author)),
+			on(plain.Faint(true), fitRight(age(now.Sub(it.UpdatedAt)), ageW)),
+			on(accountStyle, fit(it.Ref.Account, c.acct)),
+		)
+		line := bar + strings.Join(cells, sp)
+		if fill := m.width - lipgloss.Width(line); fill > 0 && sel {
+			line += on(plain, strings.Repeat(" ", fill))
+		}
+		out = append(out, ansi.Truncate(line, max(m.width, 1), ""))
 	}
 	return out
 }
 
-// tabs renders the two lists' names and sizes, the shown one highlighted.
+// tabs renders the two lists' names and sizes, the shown one as a pill.
 func (m Model) tabs() string {
-	review := fmt.Sprintf("Review requested (%d)", len(m.visible(data.ListReview)))
-	mine := fmt.Sprintf("Mine (%d)", len(m.visible(data.ListMine)))
+	review := fmt.Sprintf(" Review requested %d ", len(m.visible(data.ListReview)))
+	mine := fmt.Sprintf(" Mine %d ", len(m.visible(data.ListMine)))
+	pill := lipgloss.NewStyle().Bold(true).Background(m.tabBG())
 	if m.list == data.ListMine {
-		return style.Dim(review) + "  " + tabStyle.Render(mine)
+		return style.Dim(review) + " " + pill.Render(mine)
 	}
-	return tabStyle.Render(review) + "  " + style.Dim(mine)
+	return pill.Render(review) + " " + style.Dim(mine)
 }
 
 // reviewLegend explains the review marks, each in its own color.
@@ -596,49 +687,39 @@ var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 // then ↻ if commits were pushed after it.
 type mark struct {
 	glyph    string
-	paint    func(string) string
+	st       lipgloss.Style
 	outdated bool
 }
 
-func (k mark) text() string {
+// render draws the mark with on, which adds the row's background.
+func (k mark) render(on func(lipgloss.Style, string) string) string {
 	if k.outdated {
-		return k.glyph + "↻"
+		return on(k.st, k.glyph) + on(outdatedStyle, "↻")
 	}
-	return k.glyph + " "
-}
-
-func (k mark) render() string {
-	if k.outdated {
-		return k.paint(k.glyph) + outdatedStyle.Render("↻")
-	}
-	return k.paint(k.glyph) + " "
-}
-
-func paint(st lipgloss.Style) func(string) string {
-	return func(s string) string { return st.Render(s) }
+	return on(k.st, k.glyph) + on(lipgloss.NewStyle(), " ")
 }
 
 func (m Model) reviewMark(it forge.ChangeSummary) mark {
 	switch {
 	case m.loading[it.Ref]:
-		return mark{glyph: spinnerFrames[m.spin%len(spinnerFrames)], paint: paint(loadingStyle)}
+		return mark{glyph: spinnerFrames[m.spin%len(spinnerFrames)], st: loadingStyle}
 	case it.MyReview == nil && m.failed[it.Ref]:
-		return mark{glyph: "?", paint: paint(failedStyle)}
+		return mark{glyph: "?", st: failedStyle}
 	case it.MyReview == nil:
-		return mark{glyph: " ", paint: func(s string) string { return s }}
+		return mark{glyph: " "}
 	}
 	k := mark{outdated: it.MyReview.Outdated}
 	switch it.MyReview.State {
 	case forge.ReviewApproved:
-		k.glyph, k.paint = "✓", paint(approvedStyle)
+		k.glyph, k.st = "✓", approvedStyle
 	case forge.ReviewChangesRequested:
-		k.glyph, k.paint = "✗", paint(changesStyle)
+		k.glyph, k.st = "✗", changesStyle
 	case forge.ReviewCommented:
-		k.glyph, k.paint = "●", paint(commentedStyle)
+		k.glyph, k.st = "●", commentedStyle
 	case forge.ReviewDismissed:
-		k.glyph, k.paint = "–", paint(dismissedStyle)
+		k.glyph, k.st = "–", dismissedStyle
 	default:
-		k.glyph, k.paint = "○", paint(pendingStyle)
+		k.glyph, k.st = "○", pendingStyle
 	}
 	return k
 }
@@ -646,17 +727,38 @@ func (m Model) reviewMark(it forge.ChangeSummary) mark {
 func addText(l *forge.LineStats) string { return fmt.Sprintf("+%d", l.Additions) }
 func delText(l *forge.LineStats) string { return fmt.Sprintf("−%d", l.Deletions) }
 
-// linesCell renders a change's size as "+12 −3": additions right-aligned
-// in addW cells, deletions left-aligned in delW, so the columns line up.
-// Unknown sizes are blank.
-func linesCell(l *forge.LineStats, addW, delW int) string {
+// sizeCell renders a change's size as "+12 −3 ▮▮▯": additions
+// right-aligned and deletions left-aligned so the columns line up, then a
+// bar for how big it is at a glance. Unknown sizes are blank.
+func sizeCell(l *forge.LineStats, c columns, on func(lipgloss.Style, string) string) string {
+	plain := lipgloss.NewStyle()
 	if l == nil {
-		return strings.Repeat(" ", addW+1+delW)
+		return on(plain, strings.Repeat(" ", c.sizeW()))
 	}
 	add, del := addText(l), delText(l)
-	add = strings.Repeat(" ", max(0, addW-ansi.StringWidth(add))) + add
-	del += strings.Repeat(" ", max(0, delW-ansi.StringWidth(del)))
-	return addStyle.Render(add) + " " + delStyle.Render(del)
+	add = strings.Repeat(" ", max(0, c.add-ansi.StringWidth(add))) + add
+	del += strings.Repeat(" ", max(0, c.del-ansi.StringWidth(del)))
+	n := sizeClass(l)
+	bar := on(sizeStyles[n-1], strings.Repeat("▮", n)) + on(plain.Faint(true), strings.Repeat("▯", barW-n))
+	return on(addStyle, add) + on(plain, " ") + on(delStyle, del) + on(plain, " ") + bar
+}
+
+// sizeClass buckets a change by lines touched: 1 small (≤50), 2 medium
+// (≤500), 3 large.
+func sizeClass(l *forge.LineStats) int {
+	switch n := l.Additions + l.Deletions; {
+	case n <= 50:
+		return 1
+	case n <= 500:
+		return 2
+	}
+	return 3
+}
+
+// fitRight right-aligns s in w cells, truncating if needed.
+func fitRight(s string, w int) string {
+	s = ansi.Truncate(s, w, "…")
+	return strings.Repeat(" ", max(0, w-ansi.StringWidth(s))) + s
 }
 
 // fit truncates or pads s to exactly w cells.

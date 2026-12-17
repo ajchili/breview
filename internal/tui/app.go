@@ -79,7 +79,9 @@ type Model struct {
 
 // New creates the app.
 func New(opts Options) Model {
-	return Model{opts: opts, inbox: inbox.New(opts.Inbox), width: 80, height: 24, dark: opts.Theme != config.ThemeLight}
+	dark := opts.Theme != config.ThemeLight
+	opts.Inbox.Dark = dark
+	return Model{opts: opts, inbox: inbox.New(opts.Inbox), width: 80, height: 24, dark: dark}
 }
 
 // Run starts the program on the terminal.
@@ -130,6 +132,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // keep the configured theme; views never see it
 		}
 		m.dark = msg.IsDark()
+		m.inbox = m.inbox.SetDark(m.dark)
 
 	case inbox.OpenMsg:
 		p, ok := m.opts.Providers[msg.Summary.Ref.Account]
