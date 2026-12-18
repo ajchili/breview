@@ -106,7 +106,7 @@ func TestRendersAllSections(t *testing.T) {
 		"o/r#7", "Add inbox (fresh)", "open",
 		"@alice wants to merge feat/inbox → main",
 		"opened 2d ago", "updated 3h ago", "+120 −30 in 8 files",
-		"Labels: ui, tui",
+		" ui   tui ",
 		"@me", "review pending (you)", "@bob", "approved", "changes requested", "team:core",
 		"1 passed, 2 failed, 1 running",
 		"2 tests failed", "allowed to fail",
@@ -292,5 +292,24 @@ func TestShowsConversationAndInlineThreads(t *testing.T) {
 	errView := New(Options{Summary: summary, Provider: p, Now: func() time.Time { return t0 }, Width: 100, Height: 80})
 	if got := plain(drive(errView, errView.Init())); !strings.Contains(got, "Could not load comments: HTTP 500") {
 		t.Errorf("error not shown:\n%s", got)
+	}
+}
+
+func TestChrome(t *testing.T) {
+	m := load(t, &fakeProvider{change: sampleChange()}, 100, 40)
+	lines := strings.Split(plain(m), "\n")
+	if !strings.HasPrefix(lines[0], " breview ") || !strings.HasSuffix(strings.TrimRight(lines[0], " "), " open") {
+		t.Errorf("title bar = %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "────") || !strings.HasPrefix(lines[len(lines)-2], "────") {
+		t.Errorf("want rules under the title and over the footer:\n%s", plain(m))
+	}
+	if !strings.Contains(plain(m), "Reviewers ────") {
+		t.Errorf("section headings should carry a rule:\n%s", plain(m))
+	}
+	for _, l := range strings.Split(m.View(), "\n") {
+		if w := ansi.StringWidth(l); w > 100 {
+			t.Errorf("line %d wide: %q", w, ansi.Strip(l))
+		}
 	}
 }

@@ -278,7 +278,7 @@ func (m *Model) scroll(d int) {
 	m.offset = max(0, min(m.offset+d, len(m.lines)-m.bodyRows()))
 }
 
-const headerRows, footerRows = 2, 1
+const headerRows, footerRows = 2, 2 // title bar + rule; rule + keys
 
 func (m Model) bodyRows() int { return max(1, m.height-headerRows-footerRows) }
 
@@ -286,15 +286,17 @@ var (
 	boldStyle     = lipgloss.NewStyle().Bold(true)
 	dimStyle      = lipgloss.NewStyle().Faint(true)
 	refStyle      = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
-	sectionStyle  = lipgloss.NewStyle().Bold(true).Underline(true)
 	greenStyle    = lipgloss.NewStyle().Foreground(lipgloss.Green)
 	redStyle      = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	yellowStyle   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 	outdatedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true) // orange, as in the inbox
 	purpleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
-	badgeStyle    = lipgloss.NewStyle().Padding(0, 1).Bold(true)
 	answerStyle   = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan)
+	branchStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Cyan)
 )
+
+// section is a heading with a rule to the screen's edge.
+func (m Model) section(title string) string { return style.Section(title, m.width) }
 
 // rebuild regenerates the scrollable content after data or size changes.
 func (m *Model) rebuild() {
@@ -310,11 +312,11 @@ func (m *Model) rebuild() {
 		add(redStyle.Render("Could not load: "+m.changeErr.Error()), "", style.Dim("r to retry · q to go back"))
 	case c != nil:
 		add(m.metaLines(c)...)
-		add("", sectionStyle.Render("Reviewers"))
+		add("", m.section("Reviewers"))
 		add(m.reviewerLines(c)...)
-		add("", sectionStyle.Render("Checks"))
+		add("", m.section("Checks"))
 		add(m.checkLines()...)
-		add("", sectionStyle.Render("Description"))
+		add("", m.section("Description"))
 		add(m.descriptionLines(c.Body)...)
 		commentsIdx = len(b)
 		add(m.commentLines()...)
@@ -335,7 +337,7 @@ func (m *Model) rebuild() {
 func (m Model) metaLines(c *forge.Change) []string {
 	who := "@" + c.Author
 	if c.SourceBranch != "" {
-		who += fmt.Sprintf(" wants to merge %s → %s", boldStyle.Render(c.SourceBranch), boldStyle.Render(c.TargetBranch))
+		who += fmt.Sprintf(" wants to merge %s → %s", branchStyle.Render(c.SourceBranch), branchStyle.Render(c.TargetBranch))
 	}
 	meta := []string{who}
 	var facts []string
@@ -359,7 +361,11 @@ func (m Model) metaLines(c *forge.Change) []string {
 		meta = append(meta, style.Dim(strings.Join(facts, " · ")))
 	}
 	if len(c.Labels) > 0 {
-		meta = append(meta, "Labels: "+strings.Join(c.Labels, ", "))
+		var pills []string
+		for _, l := range c.Labels {
+			pills = append(pills, style.Pill(l, nil, style.RaisedBG(m.dark)))
+		}
+		meta = append(meta, strings.Join(pills, " "))
 	}
 	return meta
 }
@@ -516,7 +522,7 @@ func (m Model) commentLines() []string {
 		if len(m.comments) > 0 {
 			title += fmt.Sprintf(" (%d)", len(m.comments))
 		}
-		out = append(out, "", sectionStyle.Render(title))
+		out = append(out, "", m.section(title))
 		switch {
 		case m.commentsBusy:
 			out = append(out, style.Dim("  Loading…"))
@@ -550,7 +556,7 @@ func (m Model) commentLines() []string {
 		}
 		title += ")"
 	}
-	out = append(out, "", sectionStyle.Render(title))
+	out = append(out, "", m.section(title))
 	switch {
 	case m.threadsBusy:
 		return append(out, style.Dim("  Loading…"))
@@ -572,7 +578,7 @@ func (m Model) answerLines() []string {
 		return nil
 	}
 	convos := state.Threads(m.answers)
-	out := []string{"", sectionStyle.Render(fmt.Sprintf("Agent answers (%d)", len(convos)))}
+	out := []string{"", m.section(fmt.Sprintf("Agent answers (%d)", len(convos)))}
 	for ci, c := range convos {
 		if ci > 0 {
 			out = append(out, "")
@@ -697,33 +703,30 @@ func (m Model) View() string {
 	if m.change != nil {
 		title = m.change.Title
 	}
-	left := refStyle.Render(s.Ref.String()) + " " + boldStyle.Render(title)
-	right := m.stateBadge()
-	avail := max(10, m.width-lipgloss.Width(right)-1)
-	if lipgloss.Width(left) > avail {
-		left = ansi.Truncate(left, avail, "…")
-	}
-	header := left + strings.Repeat(" ", max(1, m.width-lipgloss.Width(left)-lipgloss.Width(right))) + right
+	header := style.TitleBar(refStyle.Render(s.Ref.String())+" "+boldStyle.Render(title), m.stateBadge(), m.width)
 
 	rows := m.bodyRows()
 	end := min(len(m.lines), m.offset+rows)
 	body := m.lines[m.offset:end]
 
-	footer := "d/enter files changed · m comments · a ask agent · A open agent · c all checks · q back · j/k scroll · o open in browser · r reload"
-	if len(m.lines) > rows {
-		footer += fmt.Sprintf(" · %d%%", 100*end/len(m.lines))
-	}
+	footer := style.Hints("d files · m comments · a ask agent · A agent session · c checks · o browser · r reload · q back")
 	if m.status != "" {
-		footer = m.status
+		footer = style.Dim(" " + m.status)
+	}
+	if len(m.lines) > rows { // the scroll position stays at the right edge
+		pct := style.Dim(fmt.Sprintf("%d%% ", 100*end/len(m.lines)))
+		footer = ansi.Truncate(footer, max(0, m.width-lipgloss.Width(pct)-1), "…")
+		footer += strings.Repeat(" ", max(1, m.width-lipgloss.Width(footer)-lipgloss.Width(pct))) + pct
 	}
 
 	var b strings.Builder
-	b.WriteString(header + "\n\n")
+	b.WriteString(header + "\n" + style.Rule(m.width) + "\n")
 	for _, l := range body {
 		b.WriteString(ansi.Truncate(l, m.width, "") + "\n")
 	}
 	b.WriteString(strings.Repeat("\n", rows-len(body)))
-	b.WriteString(style.Dim(footer))
+	b.WriteString(style.Rule(m.width) + "\n")
+	b.WriteString(ansi.Truncate(footer, m.width, "…"))
 	return b.String()
 }
 
@@ -735,13 +738,13 @@ func (m Model) stateBadge() string {
 	case c == nil:
 		return ""
 	case c.State == forge.StateMerged:
-		return badgeStyle.Foreground(lipgloss.Magenta).Render("merged")
+		return style.Pill("merged", lipgloss.Black, lipgloss.Magenta)
 	case c.State == forge.StateClosed:
-		return badgeStyle.Foreground(lipgloss.Red).Render("closed")
+		return style.Pill("closed", lipgloss.Black, lipgloss.Red)
 	case c.Draft:
-		return badgeStyle.Faint(true).Render("draft")
+		return style.Pill("draft", nil, style.RaisedBG(m.dark))
 	}
-	return badgeStyle.Foreground(lipgloss.Green).Render("open")
+	return style.Pill("open", lipgloss.Black, lipgloss.Green)
 }
 
 func fitW(s string, w int) string {

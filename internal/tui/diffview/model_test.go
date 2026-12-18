@@ -435,3 +435,35 @@ func TestFileJumpsTopAlignHeader(t *testing.T) {
 		t.Errorf("last file: cursor %d offset %d rows %d", m.cursor, m.offset, len(m.rows))
 	}
 }
+
+func TestChrome(t *testing.T) {
+	m := load(t, sampleFiles(), nil, 120, 30)
+	out := plain(m)
+	lines := strings.Split(out, "\n")
+	if !strings.HasPrefix(lines[0], " breview ") || !strings.Contains(lines[0], "▯▯▯▯ 0/4 viewed") {
+		t.Errorf("title bar = %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "────") || !strings.HasPrefix(lines[len(lines)-2], "────") {
+		t.Errorf("want rules under the title and over the footer:\n%s", out)
+	}
+	// File headers (other than the cursor's) are shaded bands to the pane's edge.
+	for _, l := range strings.Split(m.View(), "\n") {
+		if strings.Contains(ansi.Strip(l), "▾ cmd/main.go") && !strings.Contains(l, "48;5;236") { // dark theme in tests
+			t.Errorf("file header not shaded: %q", l)
+		}
+		if w := ansi.StringWidth(l); w > 120 {
+			t.Errorf("line %d wide: %q", w, ansi.Strip(l))
+		}
+	}
+}
+
+func TestProgressBar(t *testing.T) {
+	for _, c := range []struct {
+		v, n int
+		want string
+	}{{0, 4, "▯▯▯▯"}, {2, 4, "▮▮▯▯"}, {1, 40, "▮▯▯▯▯▯▯▯▯▯"}, {40, 40, "▮▮▮▮▮▮▮▮▮▮"}, {0, 0, ""}} {
+		if got := ansi.Strip(progressBar(c.v, c.n)); got != c.want {
+			t.Errorf("%d/%d = %q, want %q", c.v, c.n, got, c.want)
+		}
+	}
+}

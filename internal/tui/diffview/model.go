@@ -945,7 +945,7 @@ func (m *Model) jumpToGroup() {
 	}
 }
 
-const headerRows, footerRows = 2, 1
+const headerRows, footerRows = 2, 2 // title bar + rule; rule + keys
 
 func (m Model) bodyRows() int {
 	h := m.height - headerRows - footerRows
@@ -975,7 +975,6 @@ var (
 	hunkStyle   = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Faint(true)
 	fileStyle   = lipgloss.NewStyle().Bold(true)
 	cursorSty   = lipgloss.NewStyle().Reverse(true)
-	treeSelSty  = lipgloss.NewStyle().Reverse(true)
 	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	threadStyle = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
@@ -988,7 +987,7 @@ func (m Model) View() string {
 	info := ""
 	if len(m.files) > 0 {
 		v, n := m.progress()
-		info = style.Dim(fmt.Sprintf("%d/%d viewed", v, n))
+		info = progressBar(v, n) + " " + style.Dim(fmt.Sprintf("%d/%d viewed", v, n))
 	}
 	if total > 0 {
 		info += style.Dim(fmt.Sprintf(" · %d collapsed", collapsed))
@@ -996,11 +995,7 @@ func (m Model) View() string {
 	if n := len(m.review.Drafts); n > 0 {
 		info += style.Dim(" · ") + draftStyle.Render(fmt.Sprintf("%d pending", n))
 	}
-	avail := max(10, m.width-lipgloss.Width(info)-1)
-	if lipgloss.Width(head) > avail {
-		head = ansi.Truncate(head, avail, "…")
-	}
-	b.WriteString(head + strings.Repeat(" ", max(1, m.width-lipgloss.Width(head)-lipgloss.Width(info))) + info + "\n\n")
+	b.WriteString(style.TitleBar(head, info, m.width) + "\n" + style.Rule(m.width) + "\n")
 
 	rows := m.bodyRows()
 	var body []string
@@ -1032,7 +1027,7 @@ func (m Model) View() string {
 		}
 	}
 
-	footer := shortHelp
+	var footer string // a prompt or message; the keys otherwise
 	switch {
 	case m.prompting:
 		footer = "/" + m.input + "█"
@@ -1047,8 +1042,28 @@ func (m Model) View() string {
 	case m.query != "":
 		footer = m.searchStatus(false)
 	}
-	b.WriteString(style.Dim(ansi.Truncate(footer, m.width, "…")))
+	if footer == "" {
+		footer = style.Hints(shortHelp)
+	} else {
+		footer = style.Dim(" " + footer)
+	}
+	b.WriteString(style.Rule(m.width) + "\n")
+	b.WriteString(ansi.Truncate(footer, m.width, "…"))
 	return b.String()
+}
+
+// progressBar shows how many of n files are viewed: ▮ green per viewed
+// share, ▯ for the rest, at most 10 cells.
+func progressBar(viewed, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	cells := min(n, 10)
+	done := viewed * cells / n
+	if viewed > 0 && done == 0 {
+		done = 1
+	}
+	return addStyle.Render(strings.Repeat("▮", done)) + style.Dim(strings.Repeat("▯", cells-done))
 }
 
 func (m Model) diffWidth() int {
@@ -1136,7 +1151,7 @@ func (m Model) renderTree(w, rows int) []string {
 			text = styledMark + statusLetter(f.Status) + " " + style.Dim(name)
 		}
 		if fi == cur {
-			text = treeSelSty.Render(pad(mark+string(statusRune(f.Status))+" "+name, w))
+			text = lipgloss.NewStyle().Bold(true).Background(style.RaisedBG(m.opts.Dark)).Render(pad(mark+string(statusRune(f.Status))+" "+name, w))
 		}
 		entries = append(entries, entry{text, fi})
 	}
@@ -1201,7 +1216,15 @@ func (m Model) renderRow(r row, w int, selected bool) string {
 		if m.collapsed[r.file] {
 			styled = style.Dim(plain)
 		} else {
-			styled = fileStyle.Render(arrow+" "+name) + "  " + addStyle.Render(fmt.Sprintf("+%d", f.Additions)) + " " + delStyle.Render(fmt.Sprintf("−%d", f.Deletions)) + threadStyle.Render(tag)
+			// A shaded band across the pane marks where each file starts.
+			bg := style.SubtleBG(m.opts.Dark)
+			on := func(st lipgloss.Style, s string) string { return st.Background(bg).Render(s) }
+			plainSt := lipgloss.NewStyle()
+			styled = on(fileStyle, arrow+" "+name) + on(plainSt, "  ") + on(addStyle, fmt.Sprintf("+%d", f.Additions)) +
+				on(plainSt, " ") + on(delStyle, fmt.Sprintf("−%d", f.Deletions)) + on(threadStyle, tag)
+			if fill := w - ansi.StringWidth(plain); fill > 0 {
+				styled += on(plainSt, strings.Repeat(" ", fill))
+			}
 		}
 	case rowHunk:
 		plain = r.text

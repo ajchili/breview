@@ -27,3 +27,30 @@ func TestFaintLeavesSpacesPlain(t *testing.T) {
 		t.Error("empty input")
 	}
 }
+
+func TestTitleBar(t *testing.T) {
+	got := ansi.Strip(TitleBar("o/r#7 Title", "open", 40))
+	if ansi.StringWidth(got) != 40 || !strings.HasPrefix(got, " breview   o/r#7 Title") || !strings.HasSuffix(got, "open ") {
+		t.Errorf("got %q", got)
+	}
+	long := ansi.Strip(TitleBar(strings.Repeat("x", 80), "open", 40))
+	if ansi.StringWidth(long) > 40 || !strings.HasSuffix(long, "open ") || !strings.Contains(long, "…") {
+		t.Errorf("long title: %q", long)
+	}
+	if narrow := ansi.Strip(TitleBar("o/r#7 Title", "updated 2m ago", 20)); ansi.StringWidth(narrow) > 20 || strings.Contains(narrow, "updated") {
+		t.Errorf("narrow: %q", narrow)
+	}
+}
+
+func TestHints(t *testing.T) {
+	got := ansi.Strip(Hints("q back · j/k move · ? help"))
+	if got != " q back  j/k move  ? help" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSection(t *testing.T) {
+	if got := ansi.Strip(Section("Checks", 12)); got != "Checks ─────" {
+		t.Errorf("got %q", got)
+	}
+}

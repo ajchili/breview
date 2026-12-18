@@ -407,12 +407,12 @@ func (m Model) footerLines() []string {
 	}
 	if m.showHelp {
 		lines = append(lines,
-			keyHints("j/k", "move", "g/G", "top/bottom", "ctrl+d/u", "half page"),
-			keyHints("enter", "open", "o", "open in browser", "r", "refresh", "s", "cycle sort", "tab", "review requests / mine", "a", "show/hide approved", "q", "quit"),
+			style.KeyHints("j/k", "move", "g/G", "top/bottom", "ctrl+d/u", "half page"),
+			style.KeyHints("enter", "open", "o", "open in browser", "r", "refresh", "s", "cycle sort", "tab", "review requests / mine", "a", "show/hide approved", "q", "quit"),
 			" "+reviewLegend(m.list),
 		)
 	} else {
-		line := keyHints("enter", "open", "tab", "switch", "r", "refresh", "s", "sort", "?", "help", "q", "quit")
+		line := style.KeyHints("enter", "open", "tab", "switch", "r", "refresh", "s", "sort", "?", "help", "q", "quit")
 		if h := m.approvedHint(); h != "" {
 			line = " " + approvedHintStyle.Render(h) + "  " + strings.TrimPrefix(line, " ")
 		}
@@ -421,17 +421,8 @@ func (m Model) footerLines() []string {
 	return lines
 }
 
-// keyHints renders key/label pairs: the key bright, its label dim.
-func keyHints(pairs ...string) string {
-	var parts []string
-	for i := 0; i+1 < len(pairs); i += 2 {
-		parts = append(parts, keyStyle.Render(pairs[i])+" "+style.Dim(pairs[i+1]))
-	}
-	return " " + strings.Join(parts, "  ")
-}
-
 // rule is a dim line across the screen.
-func (m Model) rule() string { return style.Dim(strings.Repeat("─", max(m.width, 1))) }
+func (m Model) rule() string { return style.Rule(m.width) }
 
 // headerLines are the title bar, a rule and the column headings.
 const headerLines = 3
@@ -444,9 +435,7 @@ var (
 	errStyle          = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	refStyle          = lipgloss.NewStyle().Foreground(lipgloss.Cyan)
 	accountStyle      = lipgloss.NewStyle().Foreground(lipgloss.Magenta)
-	brandStyle        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Black).Background(lipgloss.Cyan)
 	cursorBar         = lipgloss.NewStyle().Foreground(lipgloss.BrightCyan).Bold(true)
-	keyStyle          = lipgloss.NewStyle().Bold(true)
 	headStyle         = lipgloss.NewStyle().Faint(true).Bold(true)
 	approvedHintStyle = lipgloss.NewStyle().Foreground(lipgloss.BrightGreen)
 	// Review marks: bold, each its own color, so they read at a glance.
@@ -470,19 +459,9 @@ var (
 )
 
 // selBG is the selected row's background; tabBG the shown tab's.
-func (m Model) selBG() color.Color {
-	if m.opts.Dark {
-		return lipgloss.Color("236")
-	}
-	return lipgloss.Color("254")
-}
+func (m Model) selBG() color.Color { return style.SubtleBG(m.opts.Dark) }
 
-func (m Model) tabBG() color.Color {
-	if m.opts.Dark {
-		return lipgloss.Color("238")
-	}
-	return lipgloss.Color("252")
-}
+func (m Model) tabBG() color.Color { return style.RaisedBG(m.opts.Dark) }
 
 // SetDark switches the light/dark palette (the terminal's background
 // became known, or the theme changed).
@@ -495,7 +474,6 @@ func (m Model) SetDark(dark bool) Model {
 func (m Model) View() tea.View {
 	var b strings.Builder
 
-	left := brandStyle.Render(" breview ") + "  " + m.tabs()
 	var right string
 	switch fetched := m.snap.OldestFetch(); {
 	case m.refreshing:
@@ -507,12 +485,7 @@ func (m Model) View() tea.View {
 	default:
 		right = "updated " + age(m.opts.Now().Sub(fetched)) + " ago"
 	}
-	right = style.Dim(right+" · sort: "+m.sort.String()) + " "
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 { // too narrow for the status: tabs first
-		right, gap = "", 0
-	}
-	b.WriteString(ansi.Truncate(left+strings.Repeat(" ", gap)+right, max(m.width, 1), "") + "\n")
+	b.WriteString(style.TitleBar(m.tabs(), style.Dim(right+" · sort: "+m.sort.String()), m.width) + "\n")
 	b.WriteString(m.rule() + "\n")
 
 	rows := m.visibleRows()
